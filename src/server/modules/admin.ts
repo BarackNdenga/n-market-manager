@@ -1,0 +1,176 @@
+/** Administration : entreprises (plateforme), utilisateurs, rôles configurables, paramètres, audit, initialisation. */
+import { z } from "zod";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { db } from "@/db";
+import { accounts, auditLogs, glAccounts, journals, locations, rolePermissions, tenants, users } from "@/db/schema";
+import { withTenant, type Tx } from "@/server/db/tx";
+import { hashPassword } from "@/server/auth/auth";
+import { AppError, audit, badRequest, conflict, notFound, type Ctx } from "@/server/lib/core";
+import { ALL_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS } from "@/lib/permissions";
+import { DEFAULT_GL, DEFAULT_JOURNALS } from "./accounting";
+
+export const passwordSchema = z.string().min(10, "Mot de passe : 10 caractères minimum").regex(/[A-Za-z]/, "Au moins une lettre").regex(/\d/, "Au moins un chiffre");
+const TENANT_ROLE_ENUM = z.enum(["company_admin", "direction", "production_manager", "sales", "cashier", "accountant", "trainer", "stock_manager"]);
+
+export async function seedTenantDefaults(tx: Tx, tenantId: string) {
+  await tx.insert(locations).values({ tenantId, name: "Entrepôt principal", type: "warehouse" });
+  await tx.insert(accounts).values([
+    { tenantId, name: "Caisse principale USD", type: "cash", currency: "USD" },
+    { tenantId, name: "Caisse principale CDF", type: "cash", currency: "CDF" },
+  ]);
+  await tx.insert(glAccounts).values(DEFAULT_GL.map(([code, label, accountClass, type]) => ({ tenantId, code, label, accountClass, type })));
+  await tx.insert(journals).values(DEFAULT_JOURNALS.map(([code, label]) => ({ tenantId, code, label })));
+}
+
+const slugify = (s: string) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "entreprise";
+
+export const tenantCreateSchema = z.object({
+  name: z.string().min(2), country: z.string().default("CD"), fxRate: z.number().positive().default(2800),
+  adminName: z.string().min(2), adminEmail: z.string().email(), adminPassword: passwordSchema,
+});
+async function createTenantInTransaction(tx: Tx, i: z.infer<typeof tenantCreateSchema>, passwordHash: string) {
+  const email = i.adminEmail.trim().toLowerCase();
+  if ((await tx.select({ id: users.id }).from(users).where(eq(users.email, email))).length) throw conflict("Cette adresse e-mail est déjà utilisée.");
+  let slug = slugify(i.name);
+  if ((await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.slug, slug))).length) slug = `${slug}-${Math.random().toString(36).slice(2, 6)}`;
+  const [t] = await tx.insert(tenants).values({ name: i.name, slug, country: i.country, fxRate: String(i.fxRate) }).returning();
+  const [u] = await tx.insert(users).values({ tenantId: t.id, email, name: i.adminName, passwordHash, role: "company_admin" }).returning();
+  await seedTenantDefaults(tx, t.id);
+  await tx.insert(auditLogs).values({ tenantId: t.id, userId: u.id, userName: i.adminName, action: "create", entity: "tenant", entityId: t.id });
+  return { tenant: t, admin: { id: u.id, email: u.email } };
+}
+export async function createTenant(i: z.infer<typeof tenantCreateSchema>) {
+  const passwordHash = await hashPassword(i.adminPassword);
+  return db.transaction((tx) => createTenantInTransaction(tx, i, passwordHash));
+}
+
+export async function listTenants() {
+  const r = await db.execute(sql`
+    select t.id, t.name, t.slug, t.country, t.active, t.created_at,
+      (select count(*)::int from users u where u.tenant_id = t.id) as users
+    from tenants t order by t.created_at desc`);
+  return r.rows;
+}
+export async function setTenantActive(id: string, active: boolean) {
+  const [t] = await db.update(tenants).set({ active }).where(eq(tenants.id, id)).returning();
+  if (!t) throw notFound();
+  return t;
+}
+
+export async function needsSetup() {
+  const r = await db.execute(sql`select count(*)::int as n from users`);
+  return Number((r.rows[0] as { n: number }).n) === 0;
+}
+export const setupSchema = z.object({
+  ownerName: z.string().min(2), ownerEmail: z.string().email(), ownerPassword: passwordSchema,
+  companyName: z.string().min(2), fxRate: z.number().positive().default(2800),
+  adminName: z.string().min(2), adminEmail: z.string().email(), adminPassword: passwordSchema,
+});
+export async function runSetup(i: z.infer<typeof setupSchema>) {
+  const ownerEmail = i.ownerEmail.trim().toLowerCase();
+  const adminEmail = i.adminEmail.trim().toLowerCase();
+  if (ownerEmail === adminEmail) throw badRequest("Les adresses e-mail du propriétaire de la plateforme et de l'administrateur doivent être différentes.");
+  const [ownerHash, adminHash] = await Promise.all([hashPassword(i.ownerPassword), hashPassword(i.adminPassword)]);
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(780042684)`);
+    const result = await tx.execute(sql`select count(*)::int as n from users`);
+    if (Number((result.rows[0] as { n: number }).n) !== 0) throw new AppError("L'initialisation a déjà été effectuée.", 409, "CONFLICT");
+    await tx.insert(users).values({ email: ownerEmail, name: i.ownerName, passwordHash: ownerHash, role: "super_admin" });
+    return createTenantInTransaction(tx, { name: i.companyName, country: "CD", fxRate: i.fxRate, adminName: i.adminName, adminEmail, adminPassword: i.adminPassword }, adminHash);
+  });
+}
+
+// ───────────── Utilisateurs de l'entreprise ─────────────
+const publicUser = { id: users.id, name: users.name, email: users.email, role: users.role, active: users.active, lastLoginAt: users.lastLoginAt, createdAt: users.createdAt };
+export async function listUsers(ctx: Ctx) {
+  return db.select(publicUser).from(users).where(eq(users.tenantId, ctx.tenantId)).orderBy(asc(users.name));
+}
+export const userCreateSchema = z.object({ name: z.string().min(2), email: z.string().email(), role: TENANT_ROLE_ENUM, password: passwordSchema });
+export async function createUser(ctx: Ctx, i: z.infer<typeof userCreateSchema>) {
+  if (ctx.role !== "company_admin") throw new AppError("Seul l'administrateur de l'entreprise peut créer un compte.", 403, "FORBIDDEN");
+  const email = i.email.trim().toLowerCase();
+  const passwordHash = await hashPassword(i.password);
+  return withTenant(ctx.tenantId, async (tx) => {
+    if ((await tx.select({ id: users.id }).from(users).where(eq(users.email, email))).length) throw conflict("Cette adresse e-mail est déjà utilisée.");
+    const [u] = await tx.insert(users).values({ tenantId: ctx.tenantId, email, name: i.name, passwordHash, role: i.role }).returning(publicUser);
+    await audit(tx, ctx, "create", "user", u.id, { email, role: i.role });
+    return u;
+  });
+}
+export const userUpdateSchema = z.object({
+  name: z.string().min(2).optional(), role: TENANT_ROLE_ENUM.optional(), active: z.boolean().optional(), password: passwordSchema.optional(),
+});
+export async function updateUser(ctx: Ctx, id: string, i: z.infer<typeof userUpdateSchema>) {
+  const passwordHash = i.password ? await hashPassword(i.password) : undefined;
+  return withTenant(ctx.tenantId, async (tx) => {
+    const [target] = await tx.select().from(users).where(and(eq(users.id, id), eq(users.tenantId, ctx.tenantId)));
+    if (!target) throw notFound("Utilisateur introuvable");
+    if ((target.role === "company_admin" || i.role === "company_admin") && ctx.role !== "company_admin") throw new AppError("Seul un administrateur peut modifier un administrateur.", 403, "FORBIDDEN");
+    if (id === ctx.userId && (i.active === false || (i.role && i.role !== target.role))) throw badRequest("Vous ne pouvez pas désactiver ou rétrograder votre propre compte.");
+    const patch: Partial<typeof users.$inferInsert> = {};
+    if (i.name) patch.name = i.name;
+    if (i.role) patch.role = i.role;
+    if (i.active !== undefined) patch.active = i.active;
+    if (passwordHash) { patch.passwordHash = passwordHash; patch.failedAttempts = 0; patch.lockedUntil = null; }
+    if (!Object.keys(patch).length) throw badRequest("Aucune modification.");
+    const [u] = await tx.update(users).set(patch).where(eq(users.id, id)).returning(publicUser);
+    const admins = await tx.select({ id: users.id }).from(users).where(and(eq(users.tenantId, ctx.tenantId), eq(users.role, "company_admin"), eq(users.active, true)));
+    if (!admins.length) throw badRequest("L'entreprise doit conserver au moins un administrateur actif.");
+    await audit(tx, ctx, "update", "user", id, { ...i, password: i.password ? "***" : undefined });
+    return u;
+  });
+}
+
+// ───────────── Rôles configurables ─────────────
+export async function getRoles(ctx: Ctx) {
+  return withTenant(ctx.tenantId, async (tx) => {
+    const rows = await tx.select().from(rolePermissions).where(eq(rolePermissions.tenantId, ctx.tenantId));
+    const out: Record<string, string[]> = {};
+    for (const [role, perms] of Object.entries(DEFAULT_ROLE_PERMISSIONS)) out[role] = rows.find((r) => r.role === role)?.permissions ?? perms;
+    out.company_admin = ALL_PERMISSIONS;
+    return out;
+  });
+}
+export const rolePermSchema = z.object({ permissions: z.array(z.string()) });
+export async function setRolePermissions(ctx: Ctx, role: string, perms: string[]) {
+  if (role === "company_admin") throw badRequest("Les permissions de l'administrateur ne sont pas modifiables.");
+  if (!(role in DEFAULT_ROLE_PERMISSIONS)) throw notFound("Rôle inconnu");
+  const bad = perms.filter((p) => !ALL_PERMISSIONS.includes(p));
+  if (bad.length) throw badRequest(`Permissions inconnues : ${bad.join(", ")}`);
+  return withTenant(ctx.tenantId, async (tx) => {
+    await tx.insert(rolePermissions).values({ tenantId: ctx.tenantId, role, permissions: perms })
+      .onConflictDoUpdate({ target: [rolePermissions.tenantId, rolePermissions.role], set: { permissions: perms } });
+    await audit(tx, ctx, "update", "role_permissions", role, { count: perms.length });
+    return { role, permissions: perms };
+  });
+}
+
+// ───────────── Paramètres ─────────────
+export async function getSettings(ctx: Ctx) {
+  const [t] = await db.select().from(tenants).where(eq(tenants.id, ctx.tenantId));
+  if (!t) throw notFound();
+  return t;
+}
+export const settingsSchema = z.object({
+  name: z.string().min(2).optional(), legalName: z.string().nullish(), address: z.string().nullish(), phone: z.string().nullish(), email: z.string().nullish(),
+  taxInfo: z.object({ rccm: z.string().optional(), idnat: z.string().optional(), nif: z.string().optional() }).optional(),
+  fxRate: z.number().positive().optional(), profitTarget: z.number().min(0).optional(), expiryAlertDays: z.number().int().min(1).max(365).optional(),
+});
+export async function updateSettings(ctx: Ctx, i: z.infer<typeof settingsSchema>) {
+  const patch: Partial<typeof tenants.$inferInsert> = {};
+  if (i.name) patch.name = i.name;
+  for (const k of ["legalName", "address", "phone", "email"] as const) if (i[k] !== undefined) patch[k] = i[k] ?? null;
+  if (i.taxInfo) patch.taxInfo = i.taxInfo;
+  if (i.fxRate !== undefined) patch.fxRate = String(i.fxRate);
+  if (i.profitTarget !== undefined) patch.profitTarget = String(i.profitTarget);
+  if (i.expiryAlertDays !== undefined) patch.expiryAlertDays = i.expiryAlertDays;
+  return withTenant(ctx.tenantId, async (tx) => {
+    const [t] = await tx.update(tenants).set(patch).where(eq(tenants.id, ctx.tenantId)).returning();
+    await audit(tx, ctx, "update", "settings", ctx.tenantId, i);
+    return t;
+  });
+}
+
+export async function listAudit(ctx: Ctx, limit = 200) {
+  return withTenant(ctx.tenantId, (tx) => tx.select().from(auditLogs).where(eq(auditLogs.tenantId, ctx.tenantId)).orderBy(desc(auditLogs.createdAt)).limit(limit));
+}

@@ -1,0 +1,661 @@
+/**
+ * N-MARKET MANAGER — schéma relationnel PostgreSQL (Drizzle).
+ * Règles :
+ *  - toute table métier porte un tenant_id (isolation multi-entreprises + RLS)
+ *  - les mouvements de stock, transactions financières, écritures comptables et
+ *    journaux d'audit sont immuables (triggers, voir src/db/hardening.ts)
+ *  - quantités : numeric(18,3) ; montants : numeric(18,2) ; coûts unitaires : numeric(18,4)
+ *  - les valeurs de stock et coûts sont exprimés en devise de base (USD)
+ */
+import {
+  pgTable, uuid, text, boolean, integer, numeric, timestamp, date, jsonb,
+  uniqueIndex, index, primaryKey,
+} from "drizzle-orm/pg-core";
+
+const pk = () => uuid("id").primaryKey().defaultRandom();
+const created = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
+const money = (n: string) => numeric(n, { precision: 18, scale: 2 }).notNull().default("0");
+const cost4 = (n: string) => numeric(n, { precision: 18, scale: 4 }).notNull().default("0");
+const qty = (n: string) => numeric(n, { precision: 18, scale: 3 }).notNull().default("0");
+const fx = () => numeric("fx_rate", { precision: 18, scale: 4 }).notNull().default("1");
+
+// ───────────────────────── Plateforme ─────────────────────────
+export const tenants = pgTable("tenants", {
+  id: pk(),
+  name: text("name").notNull(),
+  slug: text("slug").notNull().unique(),
+  legalName: text("legal_name"),
+  country: text("country").notNull().default("CD"),
+  address: text("address"),
+  phone: text("phone"),
+  email: text("email"),
+  taxInfo: jsonb("tax_info").$type<{ rccm?: string; idnat?: string; nif?: string }>().notNull().default({}),
+  baseCurrency: text("base_currency").notNull().default("USD"),
+  fxRate: numeric("fx_rate", { precision: 18, scale: 4 }).notNull().default("2800"),
+  profitTarget: money("profit_target"),
+  expiryAlertDays: integer("expiry_alert_days").notNull().default(30),
+  plan: text("plan").notNull().default("standard"),
+  active: boolean("active").notNull().default(true),
+  createdAt: created(),
+});
+
+const tid = () => uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" });
+
+export const users = pgTable("users", {
+  id: pk(),
+  tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  email: text("email").notNull().unique(),
+  name: text("name").notNull(),
+  passwordHash: text("password_hash").notNull(),
+  role: text("role").notNull(),
+  active: boolean("active").notNull().default(true),
+  failedAttempts: integer("failed_attempts").notNull().default(0),
+  lockedUntil: timestamp("locked_until", { withTimezone: true }),
+  lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+  createdAt: created(),
+});
+
+export const sessions = pgTable("sessions", {
+  id: text("id").primaryKey(), // sha256 du jeton
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  tenantId: uuid("tenant_id"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  ip: text("ip"),
+  userAgent: text("user_agent"),
+  createdAt: created(),
+});
+
+export const rolePermissions = pgTable("role_permissions", {
+  tenantId: tid(),
+  role: text("role").notNull(),
+  permissions: jsonb("permissions").$type<string[]>().notNull(),
+}, (t) => [primaryKey({ columns: [t.tenantId, t.role] })]);
+
+export const auditLogs = pgTable("audit_logs", {
+  id: pk(),
+  tenantId: tid(),
+  userId: uuid("user_id"),
+  userName: text("user_name"),
+  action: text("action").notNull(),
+  entity: text("entity").notNull(),
+  entityId: text("entity_id"),
+  details: jsonb("details"),
+  createdAt: created(),
+}, (t) => [index("audit_tenant_idx").on(t.tenantId, t.createdAt)]);
+
+export const sequences = pgTable("sequences", {
+  tenantId: tid(),
+  key: text("key").notNull(),
+  year: integer("year").notNull(),
+  value: integer("value").notNull().default(0),
+}, (t) => [primaryKey({ columns: [t.tenantId, t.key, t.year] })]);
+
+export const idempotencyKeys = pgTable("idempotency_keys", {
+  tenantId: tid(),
+  scope: text("scope").notNull(),
+  key: text("key").notNull(),
+  resultId: text("result_id"),
+  createdAt: created(),
+}, (t) => [primaryKey({ columns: [t.tenantId, t.scope, t.key] })]);
+
+export const notifications = pgTable("notifications", {
+  id: pk(),
+  tenantId: tid(),
+  dedupeKey: text("dedupe_key").notNull(),
+  type: text("type").notNull(),
+  severity: text("severity").notNull().default("info"),
+  title: text("title").notNull(),
+  body: text("body"),
+  link: text("link"),
+  read: boolean("read").notNull().default(false),
+  createdAt: created(),
+}, (t) => [uniqueIndex("notif_dedupe").on(t.tenantId, t.dedupeKey)]);
+
+// ───────────────────────── Référentiels ─────────────────────────
+export const pointsOfSale = pgTable("points_of_sale", {
+  id: pk(), tenantId: tid(),
+  name: text("name").notNull(),
+  address: text("address"),
+  managerName: text("manager_name"),
+  phone: text("phone"),
+  restockFrequencyDays: integer("restock_frequency_days"),
+  active: boolean("active").notNull().default(true),
+  createdAt: created(),
+});
+
+export const locations = pgTable("locations", {
+  id: pk(), tenantId: tid(),
+  name: text("name").notNull(),
+  type: text("type").notNull(), // warehouse | pos
+  posId: uuid("pos_id").references(() => pointsOfSale.id),
+  active: boolean("active").notNull().default(true),
+});
+
+export const products = pgTable("products", {
+  id: pk(), tenantId: tid(),
+  name: text("name").notNull(),
+  sku: text("sku").notNull(),
+  category: text("category"),
+  kind: text("kind").notNull().default("finished"), // raw_material | packaging | semi_finished | finished
+  photoUrl: text("photo_url"),
+  description: text("description"),
+  unit: text("unit").notNull().default("unité"),
+  packaging: text("packaging"),
+  purchasePrice: cost4("purchase_price"),
+  costPrice: cost4("cost_price"),
+  salePrice: cost4("sale_price"),
+  minStock: qty("min_stock"),
+  storageConditions: text("storage_conditions"),
+  shelfLifeDays: integer("shelf_life_days"), // uniquement si validée par un responsable qualité
+  shelfLifeValidatedBy: text("shelf_life_validated_by"),
+  shelfLifeValidatedAt: date("shelf_life_validated_at", { mode: "string" }),
+  rotation: text("rotation").notNull().default("FEFO"),
+  targetMarginPct: numeric("target_margin_pct", { precision: 6, scale: 2 }),
+  active: boolean("active").notNull().default(true),
+  createdAt: created(),
+}, (t) => [uniqueIndex("products_sku").on(t.tenantId, t.sku)]);
+
+export const customers = pgTable("customers", {
+  id: pk(), tenantId: tid(),
+  code: text("code").notNull(),
+  name: text("name").notNull(),
+  type: text("type").notNull().default("individual"),
+  phone: text("phone"), email: text("email"), address: text("address"),
+  creditLimit: money("credit_limit"),
+  notes: text("notes"),
+  active: boolean("active").notNull().default(true),
+  createdAt: created(),
+}, (t) => [uniqueIndex("customers_code").on(t.tenantId, t.code)]);
+
+export const suppliers = pgTable("suppliers", {
+  id: pk(), tenantId: tid(),
+  code: text("code").notNull(),
+  name: text("name").notNull(),
+  contact: text("contact"), phone: text("phone"), email: text("email"), address: text("address"),
+  paymentTermsDays: integer("payment_terms_days").notNull().default(0),
+  notes: text("notes"),
+  active: boolean("active").notNull().default(true),
+  createdAt: created(),
+}, (t) => [uniqueIndex("suppliers_code").on(t.tenantId, t.code)]);
+
+// ───────────────────────── Stocks ─────────────────────────
+export const lots = pgTable("lots", {
+  id: pk(), tenantId: tid(),
+  lotNumber: text("lot_number").notNull(),
+  productId: uuid("product_id").notNull().references(() => products.id),
+  kind: text("kind").notNull(), // supplier | production | adjustment
+  supplierId: uuid("supplier_id").references(() => suppliers.id),
+  supplierLotRef: text("supplier_lot_ref"),
+  receiptId: uuid("receipt_id"),
+  productionId: uuid("production_id"),
+  receivedAt: date("received_at", { mode: "string" }).notNull(),
+  expiryDate: date("expiry_date", { mode: "string" }),
+  qualityStatus: text("quality_status").notNull().default("approved"), // approved | pending | rejected | quarantine
+  initialQty: qty("initial_qty"),
+  unitCost: cost4("unit_cost"),
+  notes: text("notes"),
+  createdAt: created(),
+}, (t) => [uniqueIndex("lots_number").on(t.tenantId, t.lotNumber), index("lots_product").on(t.tenantId, t.productId)]);
+
+export const stockMovements = pgTable("stock_movements", {
+  id: pk(), tenantId: tid(),
+  reference: text("reference").notNull(),
+  productId: uuid("product_id").notNull().references(() => products.id),
+  lotId: uuid("lot_id").notNull().references(() => lots.id),
+  locationId: uuid("location_id").notNull().references(() => locations.id),
+  type: text("type").notNull(),
+  qty: numeric("qty", { precision: 18, scale: 3 }).notNull(), // signé : + entrée, − sortie
+  unitCost: cost4("unit_cost"),
+  sourceType: text("source_type"),
+  sourceId: text("source_id"),
+  groupId: uuid("group_id"),
+  reason: text("reason"),
+  movementDate: date("movement_date", { mode: "string" }).notNull(),
+  createdBy: uuid("created_by"),
+  createdAt: created(),
+}, (t) => [
+  index("mov_prod_loc").on(t.tenantId, t.productId, t.locationId),
+  index("mov_lot").on(t.tenantId, t.lotId),
+  index("mov_source").on(t.tenantId, t.sourceType, t.sourceId),
+]);
+
+export const inventories = pgTable("inventories", {
+  id: pk(), tenantId: tid(),
+  number: text("number").notNull(),
+  locationId: uuid("location_id").notNull().references(() => locations.id),
+  inventoryDate: date("inventory_date", { mode: "string" }).notNull(),
+  notes: text("notes"),
+  createdBy: uuid("created_by"),
+  createdAt: created(),
+});
+export const inventoryItems = pgTable("inventory_items", {
+  id: pk(), tenantId: tid(),
+  inventoryId: uuid("inventory_id").notNull().references(() => inventories.id),
+  productId: uuid("product_id").notNull().references(() => products.id),
+  lotId: uuid("lot_id").notNull().references(() => lots.id),
+  systemQty: qty("system_qty"), countedQty: qty("counted_qty"), diff: qty("diff"),
+});
+
+// ───────────────────────── Achats ─────────────────────────
+export const purchaseOrders = pgTable("purchase_orders", {
+  id: pk(), tenantId: tid(),
+  number: text("number").notNull(),
+  supplierId: uuid("supplier_id").notNull().references(() => suppliers.id),
+  orderDate: date("order_date", { mode: "string" }).notNull(),
+  expectedDate: date("expected_date", { mode: "string" }),
+  currency: text("currency").notNull().default("USD"),
+  fxRate: fx(),
+  status: text("status").notNull().default("ordered"), // ordered | partially_received | received | cancelled
+  total: money("total"),
+  notes: text("notes"),
+  createdBy: uuid("created_by"),
+  createdAt: created(),
+}, (t) => [uniqueIndex("po_number").on(t.tenantId, t.number)]);
+export const purchaseOrderItems = pgTable("purchase_order_items", {
+  id: pk(), tenantId: tid(),
+  orderId: uuid("order_id").notNull().references(() => purchaseOrders.id),
+  productId: uuid("product_id").notNull().references(() => products.id),
+  qty: qty("qty"),
+  unitPrice: cost4("unit_price"),
+  receivedQty: qty("received_qty"),
+});
+export const purchaseReceipts = pgTable("purchase_receipts", {
+  id: pk(), tenantId: tid(),
+  number: text("number").notNull(),
+  orderId: uuid("order_id").notNull().references(() => purchaseOrders.id),
+  supplierId: uuid("supplier_id").notNull().references(() => suppliers.id),
+  receiptDate: date("receipt_date", { mode: "string" }).notNull(),
+  locationId: uuid("location_id").notNull().references(() => locations.id),
+  deliveryRef: text("delivery_ref"),
+  notes: text("notes"),
+  createdBy: uuid("created_by"),
+  createdAt: created(),
+}, (t) => [uniqueIndex("pr_number").on(t.tenantId, t.number)]);
+export const purchaseReceiptItems = pgTable("purchase_receipt_items", {
+  id: pk(), tenantId: tid(),
+  receiptId: uuid("receipt_id").notNull().references(() => purchaseReceipts.id),
+  orderItemId: uuid("order_item_id").notNull().references(() => purchaseOrderItems.id),
+  productId: uuid("product_id").notNull().references(() => products.id),
+  lotId: uuid("lot_id").notNull().references(() => lots.id),
+  qty: qty("qty"),
+  unitPrice: cost4("unit_price"),
+});
+export const supplierInvoices = pgTable("supplier_invoices", {
+  id: pk(), tenantId: tid(),
+  number: text("number").notNull(),
+  supplierId: uuid("supplier_id").notNull().references(() => suppliers.id),
+  orderId: uuid("order_id").references(() => purchaseOrders.id),
+  receiptId: uuid("receipt_id").references(() => purchaseReceipts.id),
+  supplierRef: text("supplier_ref"),
+  invoiceDate: date("invoice_date", { mode: "string" }).notNull(),
+  dueDate: date("due_date", { mode: "string" }),
+  currency: text("currency").notNull().default("USD"),
+  fxRate: fx(),
+  total: money("total"),
+  paid: money("paid"),
+  status: text("status").notNull().default("unpaid"), // unpaid | partial | paid
+  createdAt: created(),
+}, (t) => [uniqueIndex("si_number").on(t.tenantId, t.number)]);
+export const supplierPriceHistory = pgTable("supplier_price_history", {
+  id: pk(), tenantId: tid(),
+  supplierId: uuid("supplier_id").notNull().references(() => suppliers.id),
+  productId: uuid("product_id").notNull().references(() => products.id),
+  price: cost4("price"),
+  currency: text("currency").notNull().default("USD"),
+  fxRate: fx(),
+  priceDate: date("price_date", { mode: "string" }).notNull(),
+  receiptId: uuid("receipt_id"),
+});
+
+// ───────────────────────── Finances ─────────────────────────
+export const accounts = pgTable("accounts", {
+  id: pk(), tenantId: tid(),
+  name: text("name").notNull(),
+  type: text("type").notNull(), // cash | bank | mobile_money
+  currency: text("currency").notNull().default("USD"),
+  openingBalance: money("opening_balance"),
+  active: boolean("active").notNull().default(true),
+  createdAt: created(),
+});
+export const finTransactions = pgTable("fin_transactions", {
+  id: pk(), tenantId: tid(),
+  reference: text("reference").notNull(),
+  accountId: uuid("account_id").notNull().references(() => accounts.id),
+  txDate: date("tx_date", { mode: "string" }).notNull(),
+  kind: text("kind").notNull(), // customer_payment | supplier_payment | expense | income | transfer_in | transfer_out | refund | training_payment | reversal
+  amount: numeric("amount", { precision: 18, scale: 2 }).notNull(), // signé, devise du compte
+  currency: text("currency").notNull(),
+  fxRate: fx(),
+  category: text("category"),
+  description: text("description"),
+  sourceType: text("source_type"),
+  sourceId: text("source_id"),
+  groupId: uuid("group_id"),
+  reversesId: uuid("reverses_id"),
+  createdBy: uuid("created_by"),
+  createdAt: created(),
+}, (t) => [uniqueIndex("fintx_ref").on(t.tenantId, t.reference), index("fintx_acc").on(t.tenantId, t.accountId, t.txDate)]);
+export const cashClosures = pgTable("cash_closures", {
+  id: pk(), tenantId: tid(),
+  accountId: uuid("account_id").notNull().references(() => accounts.id),
+  closureDate: date("closure_date", { mode: "string" }).notNull(),
+  expectedBalance: money("expected_balance"),
+  countedBalance: money("counted_balance"),
+  difference: money("difference"),
+  notes: text("notes"),
+  closedBy: uuid("closed_by"),
+  createdAt: created(),
+}, (t) => [uniqueIndex("closure_unique").on(t.accountId, t.closureDate)]);
+export const expenses = pgTable("expenses", {
+  id: pk(), tenantId: tid(),
+  reference: text("reference").notNull(),
+  expenseDate: date("expense_date", { mode: "string" }).notNull(),
+  category: text("category").notNull(),
+  description: text("description"),
+  amount: money("amount"),
+  currency: text("currency").notNull().default("USD"),
+  fxRate: fx(),
+  accountId: uuid("account_id").notNull().references(() => accounts.id),
+  supplierId: uuid("supplier_id").references(() => suppliers.id),
+  productionId: uuid("production_id"),
+  productionRelated: boolean("production_related").notNull().default(false),
+  status: text("status").notNull().default("validated"), // validated | cancelled
+  cancelReason: text("cancel_reason"),
+  createdBy: uuid("created_by"),
+  createdAt: created(),
+}, (t) => [uniqueIndex("exp_ref").on(t.tenantId, t.reference)]);
+
+export const payments = pgTable("payments", {
+  id: pk(), tenantId: tid(),
+  reference: text("reference").notNull(),
+  direction: text("direction").notNull(), // in | out
+  partyType: text("party_type").notNull(), // customer | supplier | beneficiary
+  customerId: uuid("customer_id").references(() => customers.id),
+  supplierId: uuid("supplier_id").references(() => suppliers.id),
+  beneficiaryId: uuid("beneficiary_id"),
+  saleId: uuid("sale_id"),
+  supplierInvoiceId: uuid("supplier_invoice_id"),
+  accountId: uuid("account_id").notNull().references(() => accounts.id),
+  amount: money("amount"),
+  currency: text("currency").notNull(),
+  fxRate: fx(),
+  method: text("method").notNull().default("cash"),
+  paymentDate: date("payment_date", { mode: "string" }).notNull(),
+  status: text("status").notNull().default("validated"),
+  notes: text("notes"),
+  createdBy: uuid("created_by"),
+  createdAt: created(),
+}, (t) => [uniqueIndex("pay_ref").on(t.tenantId, t.reference)]);
+
+// ───────────────────────── Ventes ─────────────────────────
+export const sales = pgTable("sales", {
+  id: pk(), tenantId: tid(),
+  number: text("number").notNull(),
+  invoiceNumber: text("invoice_number"),
+  status: text("status").notNull().default("validated"), // order | validated | cancelled
+  customerId: uuid("customer_id").references(() => customers.id),
+  posId: uuid("pos_id").references(() => pointsOfSale.id),
+  sellerId: uuid("seller_id"),
+  sellerName: text("seller_name"),
+  locationId: uuid("location_id").notNull().references(() => locations.id),
+  saleDate: date("sale_date", { mode: "string" }).notNull(),
+  currency: text("currency").notNull().default("USD"),
+  fxRate: fx(),
+  subtotal: money("subtotal"),
+  discountTotal: money("discount_total"),
+  total: money("total"),
+  paid: money("paid"),
+  returnedTotal: money("returned_total"),
+  balance: money("balance"),
+  costTotal: money("cost_total"), // USD
+  paymentMethod: text("payment_method"),
+  notes: text("notes"),
+  cancelReason: text("cancel_reason"),
+  cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+  createdBy: uuid("created_by"),
+  createdAt: created(),
+}, (t) => [
+  uniqueIndex("sales_number").on(t.tenantId, t.number),
+  uniqueIndex("sales_invoice").on(t.tenantId, t.invoiceNumber),
+  index("sales_date").on(t.tenantId, t.saleDate),
+]);
+export const saleItems = pgTable("sale_items", {
+  id: pk(), tenantId: tid(),
+  saleId: uuid("sale_id").notNull().references(() => sales.id),
+  productId: uuid("product_id").notNull().references(() => products.id),
+  qty: qty("qty"),
+  unitPrice: cost4("unit_price"),
+  discount: money("discount"),
+  lineTotal: money("line_total"),
+  unitCost: cost4("unit_cost"), // USD, coût moyen des lots alloués
+  returnedQty: qty("returned_qty"),
+});
+export const saleItemLots = pgTable("sale_item_lots", {
+  id: pk(), tenantId: tid(),
+  saleItemId: uuid("sale_item_id").notNull().references(() => saleItems.id),
+  saleId: uuid("sale_id").notNull().references(() => sales.id),
+  productId: uuid("product_id").notNull().references(() => products.id),
+  lotId: uuid("lot_id").notNull().references(() => lots.id),
+  qty: qty("qty"),
+  returnedQty: qty("returned_qty"),
+  unitCost: cost4("unit_cost"),
+}, (t) => [index("sil_lot").on(t.tenantId, t.lotId)]);
+export const saleReturns = pgTable("sale_returns", {
+  id: pk(), tenantId: tid(),
+  number: text("number").notNull(),
+  saleId: uuid("sale_id").notNull().references(() => sales.id),
+  reason: text("reason").notNull(),
+  returnValue: money("return_value"),
+  appliedToBalance: money("applied_to_balance"),
+  refundAmount: money("refund_amount"),
+  accountId: uuid("account_id").references(() => accounts.id),
+  returnDate: date("return_date", { mode: "string" }).notNull(),
+  createdBy: uuid("created_by"),
+  createdAt: created(),
+});
+export const saleReturnItems = pgTable("sale_return_items", {
+  id: pk(), tenantId: tid(),
+  returnId: uuid("return_id").notNull().references(() => saleReturns.id),
+  saleItemId: uuid("sale_item_id").notNull().references(() => saleItems.id),
+  productId: uuid("product_id").notNull().references(() => products.id),
+  qty: qty("qty"),
+  restocked: boolean("restocked").notNull().default(true),
+  value: money("value"),
+});
+
+export const deliveries = pgTable("deliveries", {
+  id: pk(), tenantId: tid(),
+  number: text("number").notNull(),
+  posId: uuid("pos_id").notNull().references(() => pointsOfSale.id),
+  direction: text("direction").notNull().default("out"), // out : entrepôt → PDV ; return : PDV → entrepôt
+  deliveryDate: date("delivery_date", { mode: "string" }).notNull(),
+  notes: text("notes"),
+  createdBy: uuid("created_by"),
+  createdAt: created(),
+});
+export const deliveryItems = pgTable("delivery_items", {
+  id: pk(), tenantId: tid(),
+  deliveryId: uuid("delivery_id").notNull().references(() => deliveries.id),
+  productId: uuid("product_id").notNull().references(() => products.id),
+  lotId: uuid("lot_id").notNull().references(() => lots.id),
+  qty: qty("qty"),
+  unitCost: cost4("unit_cost"),
+});
+
+// ───────────────────────── Production ─────────────────────────
+export const recipes = pgTable("recipes", {
+  id: pk(), tenantId: tid(),
+  name: text("name").notNull(),
+  productId: uuid("product_id").notNull().references(() => products.id),
+  outputQty: qty("output_qty"),
+  instructions: text("instructions"),
+  active: boolean("active").notNull().default(true),
+  createdAt: created(),
+});
+export const recipeItems = pgTable("recipe_items", {
+  id: pk(), tenantId: tid(),
+  recipeId: uuid("recipe_id").notNull().references(() => recipes.id),
+  productId: uuid("product_id").notNull().references(() => products.id),
+  qty: qty("qty"),
+});
+export const productions = pgTable("productions", {
+  id: pk(), tenantId: tid(),
+  number: text("number").notNull(),
+  recipeId: uuid("recipe_id").notNull().references(() => recipes.id),
+  productId: uuid("product_id").notNull().references(() => products.id),
+  lotId: uuid("lot_id"),
+  lotNumber: text("lot_number"),
+  plannedDate: date("planned_date", { mode: "string" }).notNull(),
+  completedAt: date("completed_at", { mode: "string" }),
+  responsibleId: uuid("responsible_id"),
+  responsibleName: text("responsible_name"),
+  plannedQty: qty("planned_qty"),
+  obtainedQty: qty("obtained_qty"),
+  sellableQty: qty("sellable_qty"),
+  lossQty: qty("loss_qty"),
+  yieldPct: numeric("yield_pct", { precision: 8, scale: 2 }).notNull().default("0"),
+  status: text("status").notNull().default("planned"), // planned | in_progress | completed | controlled | rejected
+  params: jsonb("params").$type<Record<string, string | number>>().notNull().default({}),
+  materialCost: cost4("material_cost"), packagingCost: cost4("packaging_cost"), laborCost: cost4("labor_cost"),
+  electricityCost: cost4("electricity_cost"), waterCost: cost4("water_cost"), transportCost: cost4("transport_cost"),
+  maintenanceCost: cost4("maintenance_cost"), indirectCost: cost4("indirect_cost"), otherCost: cost4("other_cost"),
+  totalCost: cost4("total_cost"), unitCost: cost4("unit_cost"),
+  notes: text("notes"),
+  rejectionReason: text("rejection_reason"),
+  createdBy: uuid("created_by"),
+  createdAt: created(),
+}, (t) => [uniqueIndex("prod_number").on(t.tenantId, t.number)]);
+export const productionConsumptions = pgTable("production_consumptions", {
+  id: pk(), tenantId: tid(),
+  productionId: uuid("production_id").notNull().references(() => productions.id),
+  productId: uuid("product_id").notNull().references(() => products.id),
+  lotId: uuid("lot_id").notNull().references(() => lots.id),
+  qty: qty("qty"),
+  unitCost: cost4("unit_cost"),
+});
+export const qualitySpecs = pgTable("quality_specs", {
+  id: pk(), tenantId: tid(),
+  productId: uuid("product_id").references(() => products.id),
+  parameter: text("parameter").notNull(),
+  unit: text("unit"),
+  minValue: numeric("min_value", { precision: 18, scale: 3 }),
+  maxValue: numeric("max_value", { precision: 18, scale: 3 }),
+  validatedBy: text("validated_by").notNull(),
+  validatedAt: date("validated_at", { mode: "string" }).notNull(),
+  active: boolean("active").notNull().default(true),
+});
+export const qualityChecks = pgTable("quality_checks", {
+  id: pk(), tenantId: tid(),
+  productionId: uuid("production_id").notNull().references(() => productions.id),
+  lotId: uuid("lot_id"),
+  parameter: text("parameter").notNull(),
+  unit: text("unit"),
+  valueNum: numeric("value_num", { precision: 18, scale: 3 }),
+  valueText: text("value_text"),
+  minValue: numeric("min_value", { precision: 18, scale: 3 }),
+  maxValue: numeric("max_value", { precision: 18, scale: 3 }),
+  result: text("result").notNull(), // pass | fail
+  notes: text("notes"),
+  checkedBy: text("checked_by"),
+  checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ───────────────────────── Comptabilité ─────────────────────────
+export const glAccounts = pgTable("gl_accounts", {
+  id: pk(), tenantId: tid(),
+  code: text("code").notNull(),
+  label: text("label").notNull(),
+  accountClass: integer("account_class").notNull(),
+  type: text("type").notNull(), // asset | liability | equity | expense | income
+  active: boolean("active").notNull().default(true),
+}, (t) => [uniqueIndex("gl_code").on(t.tenantId, t.code)]);
+export const journals = pgTable("journals", {
+  id: pk(), tenantId: tid(),
+  code: text("code").notNull(),
+  label: text("label").notNull(),
+}, (t) => [uniqueIndex("journal_code").on(t.tenantId, t.code)]);
+export const journalEntries = pgTable("journal_entries", {
+  id: pk(), tenantId: tid(),
+  number: text("number").notNull(),
+  journalCode: text("journal_code").notNull(),
+  entryDate: date("entry_date", { mode: "string" }).notNull(),
+  label: text("label").notNull(),
+  sourceType: text("source_type"),
+  sourceId: text("source_id"),
+  reversesId: uuid("reverses_id"),
+  createdBy: uuid("created_by"),
+  createdAt: created(),
+}, (t) => [uniqueIndex("je_number").on(t.tenantId, t.number), index("je_source").on(t.tenantId, t.sourceType, t.sourceId)]);
+export const journalLines = pgTable("journal_lines", {
+  id: pk(), tenantId: tid(),
+  entryId: uuid("entry_id").notNull().references(() => journalEntries.id),
+  accountCode: text("account_code").notNull(),
+  debit: numeric("debit", { precision: 18, scale: 2 }).notNull().default("0"),
+  credit: numeric("credit", { precision: 18, scale: 2 }).notNull().default("0"),
+  label: text("label"),
+}, (t) => [index("jl_acc").on(t.tenantId, t.accountCode), index("jl_entry").on(t.entryId)]);
+export const accountingAttestations = pgTable("accounting_attestations", {
+  id: pk(), tenantId: tid(),
+  periodFrom: date("period_from", { mode: "string" }).notNull(),
+  periodTo: date("period_to", { mode: "string" }).notNull(),
+  accountantName: text("accountant_name").notNull(),
+  licenseNumber: text("license_number"),
+  notes: text("notes"),
+  createdAt: created(),
+});
+
+// ───────────────────────── Formations & accompagnements ─────────────────────────
+export const programs = pgTable("programs", {
+  id: pk(), tenantId: tid(),
+  name: text("name").notNull(),
+  domain: text("domain"),
+  description: text("description"),
+  durationHours: integer("duration_hours").notNull().default(0),
+  price: money("price"),
+  active: boolean("active").notNull().default(true),
+});
+export const beneficiaries = pgTable("beneficiaries", {
+  id: pk(), tenantId: tid(),
+  code: text("code").notNull(),
+  fullName: text("full_name").notNull(),
+  phone: text("phone"), email: text("email"), address: text("address"),
+  companyName: text("company_name"),
+  projectName: text("project_name"),
+  domain: text("domain"),
+  programId: uuid("program_id").references(() => programs.id),
+  objectives: text("objectives"),
+  recommendations: text("recommendations"),
+  status: text("status").notNull().default("active"), // active | completed | suspended
+  startDate: date("start_date", { mode: "string" }),
+  agreedFee: money("agreed_fee"),
+  currency: text("currency").notNull().default("USD"),
+  createdAt: created(),
+}, (t) => [uniqueIndex("benef_code").on(t.tenantId, t.code)]);
+export const trainingSessions = pgTable("training_sessions", {
+  id: pk(), tenantId: tid(),
+  programId: uuid("program_id").references(() => programs.id),
+  title: text("title").notNull(),
+  sessionDate: date("session_date", { mode: "string" }).notNull(),
+  startTime: text("start_time"), endTime: text("end_time"),
+  location: text("location"),
+  trainerId: uuid("trainer_id"),
+  trainerName: text("trainer_name"),
+  notes: text("notes"),
+  status: text("status").notNull().default("planned"), // planned | done | cancelled
+});
+export const attendances = pgTable("attendances", {
+  id: pk(), tenantId: tid(),
+  sessionId: uuid("session_id").notNull().references(() => trainingSessions.id),
+  beneficiaryId: uuid("beneficiary_id").notNull().references(() => beneficiaries.id),
+  present: boolean("present").notNull().default(false),
+  score: numeric("score", { precision: 6, scale: 2 }),
+  comment: text("comment"),
+}, (t) => [uniqueIndex("att_unique").on(t.sessionId, t.beneficiaryId)]);
+export const beneficiaryNotes = pgTable("beneficiary_notes", {
+  id: pk(), tenantId: tid(),
+  beneficiaryId: uuid("beneficiary_id").notNull().references(() => beneficiaries.id),
+  type: text("type").notNull(), // result | recommendation | note
+  content: text("content").notNull(),
+  authorName: text("author_name"),
+  createdAt: created(),
+});

@@ -1,0 +1,63 @@
+# N-MARKET MANAGER
+
+ERP multi-entreprises de gestion commerciale, financière, industrielle et de traçabilité agroalimentaire.
+Premier client : **NÉHÉMIE MARKET (N-MARKET)**, RDC — architecture SaaS prête pour d'autres entreprises africaines.
+Langue : français · Devises : USD (base) et CDF · Fuseau : Africa/Kinshasa · Dates : JJ/MM/AAAA.
+
+## Stack réellement utilisée
+| Couche | Technologie | Remarque |
+|---|---|---|
+| Frontend | Next.js 16.5 (App Router), React 19, TypeScript, Tailwind CSS 4, Recharts, React Hook Form, Lucide | composants UI maison de style shadcn (`src/components/ui.tsx`) |
+| API | API REST dans Next.js (routes catch-all `src/app/api/[...path]`), moteur de routage `src/server/api/router.ts`, validation Zod | **Écart assumé** : NestJS n'est pas utilisable dans ce workspace ; la séparation Présentation / API / Services / Persistance est conservée |
+| ORM / BD | Drizzle ORM + PostgreSQL 16 | **Écart assumé** : Drizzle au lieu de Prisma (imposé par l'environnement) |
+| Sécurité | Argon2id (`@node-rs/argon2`), sessions serveur à jeton haché SHA-256, RBAC, RLS PostgreSQL | |
+| Documents | PDFKit, ExcelJS, qrcode | |
+| Tests | Vitest (unitaires, intégration PostgreSQL réel, E2E API) | Vitest remplace Jest |
+| Production | Docker Compose, PostgreSQL 16 et Caddy (VPS Hostinger) | Voir `docs/DEPLOY.md` |
+
+## Démarrage rapide (développement)
+```bash
+npm ci
+npm run dev                     # http://localhost:3000
+```
+Pour le développement local, définissez dans un fichier `.env` une `DATABASE_URL` pointant vers une base de développement uniquement. Pour la production sur **Hostinger VPS**, suivez `docs/DEPLOY.md` : Docker Compose, PostgreSQL non exposé sur Internet, Caddy/HTTPS, bootstrap initial et sauvegardes. L’hébergement mutualisé standard n’est pas la cible de déploiement de cette application.
+
+Aucun formulaire public ne permet de créer un compte. Le bootstrap initial du propriétaire de plateforme et de l'administrateur d'entreprise s'exécute dans le conteneur Railway. Ensuite, seul l'administrateur de l'entreprise peut créer des comptes depuis Administration → Utilisateurs ; le serveur applique cette règle même si un autre rôle reçoit `users.manage`.
+
+## Tests
+```bash
+npx vitest run                  # tout (unitaires + intégration + E2E) — nécessite PostgreSQL (DATABASE_URL)
+npx vitest run tests/unit
+npx vitest run tests/integration
+npx vitest run tests/e2e
+```
+Les tests créent leurs propres entreprises jetables et les purgent ensuite. Couverture des 20 scénarios obligatoires :
+
+| # | Scénario | Fichier |
+|---|---|---|
+| 1 | Création d'un produit | integration › 1. Produits |
+| 2-3 | Réception d'achat, stock augmenté | integration › 2. Achats |
+| 4-6 | Production, déduction des matières, entrée des produits finis | integration › 3. Production |
+| 7-10 | Vente, sortie de stock, paiement partiel, solde client | integration › 4. Ventes |
+| 11-12 | Dépense, trésorerie (transfert interne neutre) | integration › 5. Dépenses |
+| 13-14 | Traçabilité d'un lot, clients destinataires (rappel) | integration › 6. Traçabilité |
+| 15 | Points de vente | integration › 7. Points de vente |
+| 16 | Isolation entre entreprises (applicative + RLS) | integration › 10 · e2e › API autre entreprise |
+| 17 | Permissions | e2e › Permissions (RBAC) |
+| 18-19 | Export PDF / Excel | integration › 9 · e2e › exports |
+| 20 | Cohérence des rapports (tableau de bord = rapport ventes = compte 702) | integration › 8 |
+
+Autres garanties testées : idempotence (clés dupliquées, requêtes concurrentes), vente concurrente sans stock négatif, immuabilité des mouvements, équilibre débit/crédit (applicatif + contrainte PostgreSQL), CSRF, Argon2id, cookies HttpOnly.
+
+## Documentation
+- `docs/ARCHITECTURE.md` — architecture, modèle de données, règles métier, phasage, risques.
+- `docs/USER_GUIDE.md` — guide utilisateur.
+- `docs/DEPLOY.md` — déploiement sur Hostinger VPS avec Docker Compose, PostgreSQL privé, Caddy/HTTPS, bootstrap initial et sauvegardes.
+- API : **`/api/openapi.json`** (OpenAPI 3, généré depuis le registre des routes, avec les permissions requises par route).
+
+## Limites connues (honnêteté)
+- États SYSCOHADA (bilan, compte de résultat, trésorerie) : **provisoires**, à faire valider par un professionnel comptable agréé ; l'application l'indique sur chaque état.
+- Les limites qualité (pH, Brix…) et durées de conservation ne sont **jamais inventées** : elles doivent être saisies et validées par un responsable qualité.
+- Comptabilité tenue en USD (devise de base) ; les opérations en CDF sont converties au taux enregistré sur le document. Un transfert interne exige deux comptes de même devise.
+- Les rapports d'états comptables ne disposent pas encore d'export PDF dédié (exports PDF/Excel des rapports métier disponibles).
+- Pas de module de paie ni de TVA détaillée.
