@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import "./globals.css";
 import { SwRegister } from "@/components/SwRegister";
+import { InstallPrompt } from "@/components/InstallPrompt";
 
 export const metadata: Metadata = {
   title: { default: "N-MARKET MANAGER", template: "%s — N-MARKET MANAGER" },
@@ -25,6 +26,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <body className="antialiased">
         {children}
         <SwRegister />
+        <InstallPrompt />
       </body>
     </html>
   );
