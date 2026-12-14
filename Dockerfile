@@ -14,5 +14,5 @@ ENV NODE_ENV=production
 RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app ./
 EXPOSE 3000
-# Applique les migrations + le durcissement PostgreSQL, puis démarre sur le port Railway (3000 en local)
+# Applique les migrations + le durcissement PostgreSQL, puis démarre sur le port configuré (3000 par défaut)
 CMD ["sh", "-c", "./node_modules/.bin/tsx scripts/migrate.ts && exec ./node_modules/.bin/next start -p ${PORT:-3000}"]

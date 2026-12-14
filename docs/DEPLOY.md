@@ -23,7 +23,8 @@ cp .env.hostinger.example .env
 ## 3. Construire et démarrer
 
 ```bash
-docker compose up -d --build
+docker compose pull app
+docker compose up -d
 docker compose ps
 docker compose logs --tail=100 app caddy
 ```
@@ -65,7 +66,7 @@ umask 077
 docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backup-$(date +%F).sql
 ```
 
-Pour mettre à jour, sauvegardez d'abord la base, puis `git pull --ff-only` et `docker compose up -d --build`. Contrôlez les journaux et `/api/health`. Conservez un plan de restauration avant une migration importante. Ne publiez pas les sauvegardes, mots de passe, données clients ou fichiers `.env`.
+À chaque push sur `main`, GitHub Actions construit et publie l'image dans GHCR. Pour mettre à jour, sauvegardez d'abord la base, puis sur le VPS exécutez `git pull --ff-only`, `docker compose pull app`, puis `docker compose up -d`. Contrôlez les journaux et `/api/health`. Conservez un plan de restauration avant une migration importante. Ne publiez pas les sauvegardes, mots de passe, données clients ou fichiers `.env`.
 
 ## Dépannage
 
@@ -75,4 +76,4 @@ Pour mettre à jour, sauvegardez d'abord la base, puis `git pull --ff-only` et `
 
 ## Notes techniques
 
-Compose utilise PostgreSQL 16 avec volume persistant, isole la base sur un réseau interne, ne publie pas le port 3000 et place Caddy devant Next.js pour HTTPS. Le Dockerfile est multi-étape. Les variables de bootstrap sont passées ponctuellement à la commande et ne sont pas conservées dans la configuration permanente.
+Compose utilise PostgreSQL 16 avec volume persistant, isole la base sur un réseau interne, ne publie pas le port 3000 et place Caddy devant Next.js pour HTTPS. Le Dockerfile multi-étape est construit automatiquement par GitHub Actions et publié dans `ghcr.io/barackndenga/n-market-manager:latest`. Les variables de bootstrap sont passées ponctuellement à la commande et ne sont pas conservées dans la configuration permanente.

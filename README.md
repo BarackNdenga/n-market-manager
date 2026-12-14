@@ -13,7 +13,7 @@ Langue : français · Devises : USD (base) et CDF · Fuseau : Africa/Kinshasa ·
 | Sécurité | Argon2id (`@node-rs/argon2`), sessions serveur à jeton haché SHA-256, RBAC, RLS PostgreSQL | |
 | Documents | PDFKit, ExcelJS, qrcode | |
 | Tests | Vitest (unitaires, intégration PostgreSQL réel, E2E API) | Vitest remplace Jest |
-| Production | Docker Compose, PostgreSQL 16 et Caddy (VPS Hostinger) | Voir `docs/DEPLOY.md` |
+| Production | Docker Compose, PostgreSQL 16 et Caddy (VPS Hostinger) | Image Docker publiée dans GHCR à chaque push sur `main` |
 
 ## Démarrage rapide (développement)
 ```bash
@@ -52,7 +52,8 @@ Autres garanties testées : idempotence (clés dupliquées, requêtes concurrent
 ## Documentation
 - `docs/ARCHITECTURE.md` — architecture, modèle de données, règles métier, phasage, risques.
 - `docs/USER_GUIDE.md` — guide utilisateur.
-- `docs/DEPLOY.md` — déploiement sur Hostinger VPS avec Docker Compose, PostgreSQL privé, Caddy/HTTPS, bootstrap initial et sauvegardes.
+- `docs/DEPLOY.md` — déploiement sur Hostinger VPS avec Docker Compose, PostgreSQL privé, Caddy/HTTPS, image GHCR, bootstrap initial et sauvegardes.
+- Image conteneur : `ghcr.io/barackndenga/n-market-manager:latest` (construite par `.github/workflows/publish.yml`).
 - API : **`/api/openapi.json`** (OpenAPI 3, généré depuis le registre des routes, avec les permissions requises par route).
 
 ## Limites connues (honnêteté)

@@ -16,8 +16,7 @@ services:
     networks: [backend]
 
   app:
-    build: .
-    image: n-market-manager:latest
+    image: ghcr.io/barackndenga/n-market-manager:latest
     restart: unless-stopped
     environment:
       NODE_ENV: production
