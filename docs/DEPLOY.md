@@ -33,29 +33,36 @@ Au premier démarrage, le conteneur attend PostgreSQL, applique les migrations e
 
 ## 4. Créer les comptes initiaux
 
-Aucun mot de passe par défaut n'existe. Choisissez deux adresses et deux mots de passe uniques (10 caractères minimum, au moins une lettre et un chiffre). Fournissez-les uniquement pour la commande de bootstrap ci-dessous; ne les écrivez pas dans le dépôt ni dans le `.env` permanent :
+Aucun mot de passe par défaut n'existe. Le premier compte entreprise doit être créé par cette initialisation sécurisée sur le VPS; l'inscription publique est désactivée. Choisissez deux adresses e-mail différentes et deux mots de passe uniques (10 caractères minimum, au moins une lettre et un chiffre). L'administrateur de l'entreprise se connectera ensuite à l'application et créera les comptes de ses collaborateurs dans **Administration → Utilisateurs**.
 
-Créez un fichier temporaire `.bootstrap.env` non versionné, avec permissions restrictives (`umask 077` puis `chmod 600 .bootstrap.env`), et renseignez-y les variables ci-dessous avec vos valeurs réelles. Le fichier ne doit contenir aucun commentaire ou guillemet superflu :
+Créez un fichier temporaire `.bootstrap.env` non versionné, avec permissions restrictives (`umask 077` puis `chmod 600 .bootstrap.env`), et renseignez-y ces variables avec vos valeurs réelles. Ce fichier est au format shell; mettez entre guillemets les valeurs contenant des espaces. Pour produire un mot de passe aléatoire conforme, utilisez `openssl rand -hex 16` deux fois et conservez les deux résultats dans un gestionnaire de mots de passe privé :
 
 ```dotenv
-PLATFORM_OWNER_NAME=Nom réel du propriétaire
+PLATFORM_OWNER_NAME="Nom réel du propriétaire plateforme"
 PLATFORM_OWNER_EMAIL=owner@example.com
 PLATFORM_OWNER_PASSWORD=VOTRE_MOT_DE_PASSE_UNIQUE
-COMPANY_NAME=N-MARKET
-COMPANY_ADMIN_NAME=Nom réel de l'administrateur
+COMPANY_NAME="NÉHÉMIE MARKET (N-MARKET)"
+COMPANY_ADMIN_NAME="Nom réel de l'administrateur"
 COMPANY_ADMIN_EMAIL=admin@example.com
 COMPANY_ADMIN_PASSWORD=UN_AUTRE_MOT_DE_PASSE_UNIQUE
 FX_RATE=2800
 ```
 
-Exécutez le bootstrap en lisant ces variables depuis le fichier temporaire, puis supprimez ce fichier dès que la création réussit :
+Depuis le dossier qui contient `docker-compose.yml`, chargez le fichier temporaire dans l'environnement du terminal et transmettez explicitement les variables au conteneur. La base doit déjà être démarrée (`docker compose up -d`). Après vérification du message de réussite, supprimez le fichier temporaire :
 
 ```bash
-docker compose run --rm --no-deps --env-file .bootstrap.env app ./node_modules/.bin/tsx scripts/bootstrap.ts
+set -a
+. ./.bootstrap.env
+set +a
+docker compose run --rm --no-deps \
+  -e PLATFORM_OWNER_NAME -e PLATFORM_OWNER_EMAIL -e PLATFORM_OWNER_PASSWORD \
+  -e COMPANY_NAME -e COMPANY_ADMIN_NAME -e COMPANY_ADMIN_EMAIL \
+  -e COMPANY_ADMIN_PASSWORD -e FX_RATE \
+  app ./node_modules/.bin/tsx scripts/bootstrap.ts
 rm -f .bootstrap.env
 ```
 
-Vérifiez la sortie et connectez-vous ensuite avec le compte administrateur de l'entreprise. Le bootstrap ne doit être lancé qu'une seule fois; si la plateforme est déjà initialisée, le script l'indique. Ne collez pas de vrais secrets dans un ticket ou un dépôt Git.
+Vérifiez la sortie et connectez-vous ensuite avec `COMPANY_ADMIN_EMAIL` et `COMPANY_ADMIN_PASSWORD` (pas le compte propriétaire de plateforme). Le bootstrap ne doit être lancé qu'une seule fois; si la plateforme est déjà initialisée, le script l'indique. Ne collez pas de vrais secrets dans un ticket ou un dépôt Git.
 
 ## 5. Sauvegardes, mises à jour et exploitation
 
