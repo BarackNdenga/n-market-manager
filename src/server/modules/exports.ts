@@ -4,7 +4,7 @@ import ExcelJS from "exceljs";
 import QRCode from "qrcode";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { payments, tenants, customers } from "@/db/schema";
+import { payments, tenants, customers, taxProfiles } from "@/db/schema";
 import { withTenant } from "@/server/db/tx";
 import { notFound, num, type Ctx } from "@/server/lib/core";
 import { fmtDate, fmtMoney, fmtNum, MOVEMENT_LABELS, KIND_LABELS, STATUS_LABELS } from "@/lib/format";
@@ -132,10 +132,17 @@ export async function reportXlsx(ctx: Ctx, r: ReportData): Promise<Buffer> {
 export async function invoicePdf(ctx: Ctx, saleId: string): Promise<Buffer> {
   const d = await getSale(ctx, saleId);
   const t = await tenantInfo(ctx.tenantId);
+  const [taxProfile] = await withTenant(ctx.tenantId, (tx) => tx.select().from(taxProfiles).where(eq(taxProfiles.tenantId, ctx.tenantId)));
   const s = d.sale;
   const cur = s.currency;
   const { doc, done } = newDoc();
-  header(doc, t, s.status === "order" ? `COMMANDE ${s.number}` : `FACTURE ${s.invoiceNumber}`, `Réf. vente ${s.number} - Date ${fmtDate(s.saleDate)} - Point de vente : ${d.posName ?? "Entrepôt / comptoir"} - Vendeur : ${s.sellerName ?? ""}`);
+  const verifiedTaxInfo = {
+    rccm: taxProfile?.rccm ?? undefined,
+    idnat: taxProfile?.idnat ?? undefined,
+    nif: taxProfile?.nifStatus === "registered" && taxProfile.nif ? taxProfile.nif : undefined,
+  };
+  header(doc, { ...t, taxInfo: verifiedTaxInfo }, s.status === "order" ? `COMMANDE ${s.number}` : `FACTURE ${s.invoiceNumber}`, `Réf. vente ${s.number} - Date ${fmtDate(s.saleDate)} - Point de vente : ${d.posName ?? "Entrepôt / comptoir"} - Vendeur : ${s.sellerName ?? ""}`);
+  doc.font("Helvetica-Bold").fontSize(8).fillColor("#9a3412").text("DOCUMENT COMMERCIAL INTERNE — NON NORMALISÉ DGI — TVA NON CALCULÉE PAR CE DOCUMENT").fillColor("#111827").font("Helvetica");
   doc.font("Helvetica-Bold").fontSize(9).text("Client : ", { continued: true }).font("Helvetica").text(clean(d.customer ? `${d.customer.name}${d.customer.phone ? " - " + d.customer.phone : ""}` : "Client comptoir"));
   if (s.status === "cancelled") doc.fillColor("#b91c1c").font("Helvetica-Bold").text(clean(`ANNULÉE : ${s.cancelReason ?? ""}`)).fillColor("#111827").font("Helvetica");
   doc.moveDown(0.5);

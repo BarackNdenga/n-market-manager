@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { accounts, auditLogs, glAccounts, journals, locations, rolePermissions, tenants, users } from "@/db/schema";
+import { accounts, auditLogs, glAccounts, journals, locations, rolePermissions, taxProfiles, tenants, users } from "@/db/schema";
 import { withTenant, type Tx } from "@/server/db/tx";
 import { hashPassword } from "@/server/auth/auth";
 import { AppError, audit, badRequest, conflict, notFound, type Ctx } from "@/server/lib/core";
@@ -36,6 +36,12 @@ async function createTenantInTransaction(tx: Tx, i: z.infer<typeof tenantCreateS
   const [t] = await tx.insert(tenants).values({ name: i.name, slug, country: i.country, fxRate: String(i.fxRate) }).returning();
   const [u] = await tx.insert(users).values({ tenantId: t.id, email, name: i.adminName, passwordHash, role: "company_admin" }).returning();
   await seedTenantDefaults(tx, t.id);
+  await tx.insert(taxProfiles).values({
+    tenantId: t.id, legalName: i.name, legalForm: "SARLU", regimeStatus: "pending_verification",
+    accountingCurrency: "CDF", commercialCurrencies: ["USD", "CDF"],
+    activities: ["Production agroalimentaire", "Transformation", "Commercialisation", "Formation", "Accompagnement"],
+    nifStatus: "in_progress", vatStatus: "pending_verification", primaryAdminId: u.id,
+  });
   await tx.insert(auditLogs).values({ tenantId: t.id, userId: u.id, userName: i.adminName, action: "create", entity: "tenant", entityId: t.id });
   return { tenant: t, admin: { id: u.id, email: u.email } };
 }

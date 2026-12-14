@@ -17,6 +17,7 @@ import * as pos from "@/server/modules/pos";
 import * as trace from "@/server/modules/traceability";
 import * as training from "@/server/modules/training";
 import * as reports from "@/server/modules/reports";
+import * as tax from "@/server/modules/tax";
 import * as exp from "@/server/modules/exports";
 import { db } from "@/db";
 import { users } from "@/db/schema";
@@ -196,6 +197,15 @@ route.get("/accounting/balance-sheet", { summary: "Bilan (provisoire)", tag: "Co
 route.get("/accounting/treasury", { summary: "Tableau de trésorerie", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx, query }) => { const to = qs(query, "to") ?? today(); return acc.treasuryTable(ctx, qs(query, "from") ?? `${to.slice(0, 4)}-01-01`, to); });
 route.get("/accounting/attestations", { summary: "Validations par un professionnel comptable", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx }) => acc.listAttestations(ctx));
 route.post("/accounting/attestations", { summary: "Enregistrer la validation d'une période par un professionnel comptable", tag: "Comptabilité", perm: "accounting.manage", schema: acc.attestationSchema }, async ({ ctx, body }) => acc.addAttestation(ctx, body));
+
+// ───────────── Fiscalité (aucun taux appliqué automatiquement) ─────────────
+route.get("/tax/overview", { summary: "Tableau fiscal, profil, règles et obligations", tag: "Fiscalité", perm: "tax.view" }, async ({ ctx }) => tax.overview(ctx));
+route.patch("/tax/profile", { summary: "Modifier le profil fiscal (administrateur principal)", tag: "Fiscalité", perm: "tax.manage", schema: tax.profileSchema }, async ({ ctx, body }) => tax.updateProfile(ctx, body));
+route.post("/tax/rules", { summary: "Ajouter une version documentée de règle fiscale", tag: "Fiscalité", perm: "tax.manage", schema: tax.ruleSchema }, async ({ ctx, body }) => tax.addRuleVersion(ctx, body));
+route.post("/tax/obligations", { summary: "Créer une obligation fiscale en brouillon", tag: "Fiscalité", perm: "tax.manage", schema: tax.obligationSchema }, async ({ ctx, body }) => tax.createObligation(ctx, body));
+route.post("/tax/obligations/:id/declare", { summary: "Enregistrer manuellement une déclaration", tag: "Fiscalité", perm: "tax.manage", schema: tax.declareSchema }, async ({ ctx, params, body }) => tax.declareObligation(ctx, params.id, body));
+route.get("/tax/obligations/:id/payments", { summary: "Historique des paiements d'une obligation", tag: "Fiscalité", perm: "tax.view" }, async ({ ctx, params }) => tax.obligationPayments(ctx, params.id));
+route.post("/tax/obligations/:id/payments", { summary: "Enregistrer un paiement fiscal", tag: "Fiscalité", perm: "tax.manage", schema: tax.paymentSchema }, async ({ ctx, params, body }) => tax.recordTaxPayment(ctx, params.id, body));
 
 // ───────────── Formations & accompagnements ─────────────
 route.get("/programs", { summary: "Programmes", tag: "Accompagnements", perm: "training.view" }, async ({ ctx }) => training.listPrograms(ctx));

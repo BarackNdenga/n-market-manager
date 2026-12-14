@@ -42,6 +42,8 @@ export const PERMISSIONS: Record<string, string> = {
   "finance.close": "Clôturer les caisses",
   "accounting.view": "Voir la comptabilité",
   "accounting.manage": "Saisir des écritures / valider les états",
+  "tax.view": "Consulter le tableau fiscal et les obligations",
+  "tax.manage": "Gérer les paramètres et obligations fiscaux (administrateur principal uniquement)",
   "training.view": "Voir formations et accompagnements",
   "training.manage": "Gérer formations et accompagnements",
   "reports.view": "Consulter les rapports",
@@ -57,7 +59,7 @@ const views = ALL_PERMISSIONS.filter((p) => p.endsWith(".view"));
 
 export const DEFAULT_ROLE_PERMISSIONS: Record<Exclude<Role, "super_admin">, string[]> = {
   company_admin: ALL_PERMISSIONS,
-  direction: [...views, "reports.export", "quality.control", "finance.close"],
+  direction: [...views, "reports.export", "quality.control", "finance.close", "tax.view"],
   production_manager: [
     "dashboard.view", "products.view", "stock.view", "stock.manage", "production.view", "production.manage",
     "quality.control", "quality.specs", "costing.view", "traceability.view", "suppliers.view", "purchases.view",
@@ -71,7 +73,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<Exclude<Role, "super_admin">, stri
   accountant: [
     "dashboard.view", "customers.view", "suppliers.view", "sales.view", "purchases.view", "finance.view",
     "finance.manage", "finance.close", "accounting.view", "accounting.manage", "costing.view", "reports.view",
-    "reports.export",
+    "reports.export", "tax.view",
   ],
   trainer: ["training.view", "training.manage"],
   stock_manager: [

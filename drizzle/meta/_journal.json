@@ -15,6 +15,13 @@
       "when": 1796445899198,
       "tag": "0001_remove_demo_marker",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797291545000,
+      "tag": "0002_tax_module",
+      "breakpoints": true
     }
   ]
 }

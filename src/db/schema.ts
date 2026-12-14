@@ -659,3 +659,71 @@ export const beneficiaryNotes = pgTable("beneficiary_notes", {
   authorName: text("author_name"),
   createdAt: created(),
 });
+
+// ───────────────────────── Fiscalité (règles configurables, jamais auto-appliquées) ─────────────────────────
+export const taxProfiles = pgTable("tax_profiles", {
+  id: pk(), tenantId: tid().unique(),
+  legalName: text("legal_name").notNull(),
+  legalForm: text("legal_form").notNull().default("SARLU"),
+  regimeStatus: text("regime_status").notNull().default("pending_verification"),
+  regimeName: text("regime_name"),
+  accountingCurrency: text("accounting_currency").notNull().default("CDF"),
+  commercialCurrencies: jsonb("commercial_currencies").$type<string[]>().notNull().default(["USD", "CDF"]),
+  activities: jsonb("activities").$type<string[]>().notNull().default([]),
+  nifStatus: text("nif_status").notNull().default("in_progress"),
+  nif: text("nif"), rccm: text("rccm"), idnat: text("idnat"),
+  taxRegistrationDate: date("tax_registration_date", { mode: "string" }),
+  taxCenter: text("tax_center"),
+  vatStatus: text("vat_status").notNull().default("pending_verification"),
+  vatThreshold: numeric("vat_threshold", { precision: 18, scale: 2 }),
+  primaryAdminId: uuid("primary_admin_id").notNull().references(() => users.id),
+  updatedBy: uuid("updated_by").references(() => users.id),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const taxRuleVersions = pgTable("tax_rule_versions", {
+  id: pk(), tenantId: tid(),
+  taxType: text("tax_type").notNull(),
+  version: integer("version").notNull(),
+  legalReference: text("legal_reference").notNull(),
+  rate: numeric("rate", { precision: 9, scale: 4 }),
+  threshold: numeric("threshold", { precision: 18, scale: 2 }),
+  publicationDate: date("publication_date", { mode: "string" }),
+  effectiveFrom: date("effective_from", { mode: "string" }).notNull(),
+  effectiveTo: date("effective_to", { mode: "string" }),
+  justification: text("justification").notNull(),
+  evidenceReference: text("evidence_reference"),
+  createdBy: uuid("created_by").notNull().references(() => users.id),
+  createdAt: created(),
+}, (t) => [uniqueIndex("tax_rule_version_unique").on(t.tenantId, t.taxType, t.version), index("tax_rule_effective_idx").on(t.tenantId, t.taxType, t.effectiveFrom)]);
+
+export const taxObligations = pgTable("tax_obligations", {
+  id: pk(), tenantId: tid(),
+  taxType: text("tax_type").notNull(),
+  periodFrom: date("period_from", { mode: "string" }).notNull(),
+  periodTo: date("period_to", { mode: "string" }).notNull(),
+  dueDate: date("due_date", { mode: "string" }),
+  currency: text("currency").notNull().default("CDF"),
+  indicativeAmount: money("indicative_amount"),
+  declaredAmount: numeric("declared_amount", { precision: 18, scale: 2 }),
+  declarationReference: text("declaration_reference"),
+  status: text("status").notNull().default("draft"),
+  ruleVersionId: uuid("rule_version_id").references(() => taxRuleVersions.id),
+  notes: text("notes"),
+  createdBy: uuid("created_by").notNull().references(() => users.id),
+  declaredBy: uuid("declared_by").references(() => users.id),
+  declaredAt: timestamp("declared_at", { withTimezone: true }),
+  createdAt: created(),
+}, (t) => [index("tax_obligation_period_idx").on(t.tenantId, t.periodFrom, t.periodTo), index("tax_obligation_due_idx").on(t.tenantId, t.dueDate)]);
+
+export const taxPayments = pgTable("tax_payments", {
+  id: pk(), tenantId: tid(),
+  obligationId: uuid("obligation_id").notNull().references(() => taxObligations.id),
+  amount: numeric("amount", { precision: 18, scale: 2 }).notNull(),
+  currency: text("currency").notNull().default("CDF"),
+  paymentDate: date("payment_date", { mode: "string" }).notNull(),
+  reference: text("reference"),
+  evidenceReference: text("evidence_reference"),
+  createdBy: uuid("created_by").notNull().references(() => users.id),
+  createdAt: created(),
+}, (t) => [index("tax_payment_obligation_idx").on(t.tenantId, t.obligationId, t.paymentDate)]);

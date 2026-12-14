@@ -25,6 +25,7 @@ const NAV: { href: string; label: string; icon: ReactNode; perm: string | string
   { href: "/points-de-vente", label: "Points de vente", icon: <Store className="h-4 w-4" />, perm: "pos.view" },
   { href: "/finances", label: "Finances & caisse", icon: <Wallet className="h-4 w-4" />, perm: "finance.view" },
   { href: "/comptabilite", label: "Comptabilité", icon: <Landmark className="h-4 w-4" />, perm: "accounting.view" },
+  { href: "/fiscalite", label: "Fiscalité", icon: <ClipboardList className="h-4 w-4" />, perm: "tax.view" },
   { href: "/accompagnements", label: "Accompagnements", icon: <GraduationCap className="h-4 w-4" />, perm: "training.view" },
   { href: "/rapports", label: "Rapports", icon: <BarChart3 className="h-4 w-4" />, perm: "reports.view" },
   { href: "/administration", label: "Administration", icon: <Settings className="h-4 w-4" />, perm: ["users.manage", "roles.manage", "settings.manage", "audit.view"] },
