@@ -1,7 +1,7 @@
 /** Registre des routes REST de N-MARKET MANAGER (une route = permission + validation + service métier). */
 import { z } from "zod";
 import { route, addPublic, qs, openApiDocument } from "./router";
-import { SESSION_COOKIE, login, logout, readCookie } from "@/server/auth/auth";
+import { SESSION_COOKIE, login, logout, readCookie, rateLimit } from "@/server/auth/auth";
 import { withTenant } from "@/server/db/tx";
 import { audit, today, AppError } from "@/server/lib/core";
 import { requiredPrice, requiredPriceForProfit } from "@/lib/cost-engine";
@@ -48,6 +48,14 @@ addPublic("POST", "/auth/logout", { summary: "Déconnexion", tag: "Authentificat
   if (t) await logout(t);
   return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json", "set-cookie": `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0` } });
 });
+addPublic("GET", "/auth/admin-invitations/:token", { summary: "Vérifier une invitation administrateur", tag: "Authentification" }, async ({ params, ip }) => {
+  rateLimit(`admin-invitation:${ip}`, 30, 60 * 60_000);
+  return admin.getAdminInvitation(params.token);
+});
+addPublic("POST", "/auth/admin-invitations/accept", { summary: "Accepter une invitation administrateur", tag: "Authentification", schema: admin.acceptAdminInvitationSchema }, async ({ body, ip }) => {
+  rateLimit(`admin-invitation-accept:${ip}`, 10, 60 * 60_000);
+  return admin.acceptAdminInvitation(body);
+});
 route.get("/auth/me", { summary: "Utilisateur courant", tag: "Authentification", auth: "user" }, async ({ auth }) => ({ user: auth.user }));
 addPublic("GET", "/openapi.json", { summary: "Documentation OpenAPI", tag: "Système" }, async ({ origin }) => openApiDocument(origin));
 
@@ -59,6 +67,7 @@ route.patch("/platform/tenants/:id", { summary: "Suspendre / réactiver une entr
 // ───────────── Administration de l'entreprise ─────────────
 route.get("/admin/users", { summary: "Utilisateurs", tag: "Administration", perm: "users.manage" }, async ({ ctx }) => admin.listUsers(ctx));
 route.post("/admin/users", { summary: "Créer un utilisateur", tag: "Administration", perm: "users.manage", schema: admin.userCreateSchema }, async ({ ctx, body }) => admin.createUser(ctx, body));
+route.post("/admin/admin-invitations", { summary: "Inviter un coadministrateur", tag: "Administration", perm: "users.manage", schema: admin.adminInvitationSchema }, async ({ ctx, body }) => admin.createAdminInvitation(ctx, body));
 route.patch("/admin/users/:id", { summary: "Modifier un utilisateur", tag: "Administration", perm: "users.manage", schema: admin.userUpdateSchema }, async ({ ctx, params, body }) => admin.updateUser(ctx, params.id, body));
 route.get("/admin/roles", { summary: "Permissions par rôle", tag: "Administration", perm: "roles.manage" }, async ({ ctx }) => ({ roles: await admin.getRoles(ctx), labels: ROLES, permissions: PERMISSIONS, all: ALL_PERMISSIONS }));
 route.put("/admin/roles/:role", { summary: "Configurer les permissions d'un rôle", tag: "Administration", perm: "roles.manage", schema: admin.rolePermSchema }, async ({ ctx, params, body }) => admin.setRolePermissions(ctx, params.role, body.permissions));

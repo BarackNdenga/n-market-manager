@@ -65,6 +65,18 @@ export const sessions = pgTable("sessions", {
   createdAt: created(),
 });
 
+export const adminInvitations = pgTable("admin_invitations", {
+  id: pk(),
+  tenantId: tid(),
+  email: text("email").notNull(),
+  name: text("name").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  invitedBy: uuid("invited_by").notNull().references(() => users.id),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+  createdAt: created(),
+}, (t) => [index("admin_invitation_tenant_email_idx").on(t.tenantId, t.email)]);
+
 export const rolePermissions = pgTable("role_permissions", {
   tenantId: tid(),
   role: text("role").notNull(),

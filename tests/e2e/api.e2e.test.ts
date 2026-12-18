@@ -92,6 +92,30 @@ describe("Permissions (RBAC) — test 17", () => {
   });
 });
 
+describe("Invitations coadministrateur", () => {
+  it("crée un lien à usage unique et permet au destinataire de choisir son mot de passe", async () => {
+    const email = `coadmin-${uid()}@test.local`;
+    const created = await call("POST", "/admin/admin-invitations", { cookie: adminCookie, body: { name: "Co-administratrice", email } });
+    expect(created.status).toBe(200);
+    const invitation = await json(created);
+    expect(invitation.token).toMatch(/^[A-Za-z0-9_-]{40,}$/);
+    const preview = await json(await call("GET", `/auth/admin-invitations/${invitation.token}`));
+    expect(preview.email).toBe(email);
+    expect(preview.company).toContain("E2E-A");
+    const accepted = await call("POST", "/auth/admin-invitations/accept", { body: { token: invitation.token, password: PASSWORD } });
+    expect(accepted.status).toBe(200);
+    expect((await call("POST", "/auth/admin-invitations/accept", { body: { token: invitation.token, password: PASSWORD } })).status).toBe(404);
+    const cookie = await login(email);
+    const me = await json(await call("GET", "/auth/me", { cookie }));
+    expect(me.user.role).toBe("company_admin");
+    expect(me.user.permissions).toContain("users.manage");
+  });
+  it("refuse la création directe d'un compte administrateur par l'ancienne route", async () => {
+    const r = await call("POST", "/admin/users", { cookie: adminCookie, body: { name: "À inviter", email: `direct-${uid()}@test.local`, role: "company_admin", password: PASSWORD } });
+    expect(r.status).toBe(400);
+  });
+});
+
 describe("Parcours API", () => {
   let jam = "", sugar = "", cash = "", customer = "", saleId = "";
   it("crée produits, compte et réceptionne un achat", async () => {

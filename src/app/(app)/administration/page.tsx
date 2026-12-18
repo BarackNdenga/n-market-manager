@@ -1,13 +1,14 @@
 "use client";
 import { useState } from "react";
-import { Plus, Pencil } from "lucide-react";
+import { Copy, Link2, Plus, Pencil, Share2 } from "lucide-react";
 import { api, useApi, useCan, useToast, useUser } from "@/lib/client";
 import { Badge, Button, Card, DataTable, ErrorBox, Field, FormModal, PageHeader, Spinner, Tabs, inputCls } from "@/components/ui";
 import { fmtDateTime } from "@/lib/format";
 import { ROLES } from "@/lib/permissions";
 
-type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type R = Record<string, any>;
 const roleOpts = Object.entries(ROLES).filter(([k]) => k !== "super_admin").map(([value, label]) => ({ value, label }));
+const staffRoleOpts = roleOpts.filter((r) => r.value !== "company_admin");
 
 function RolesTab() {
   const toast = useToast();
@@ -36,9 +37,10 @@ export default function AdminPage() {
   const [tab, setTab] = useState(tabs[0]?.id ?? "users");
   const users = useApi<R[]>(tab === "users" ? "/admin/users" : null); const settings = useApi<R>(tab === "settings" ? "/admin/settings" : null); const audit = useApi<R[]>(tab === "audit" ? "/admin/audit" : null);
   const [modal, setModal] = useState<"new" | R | null>(null); const [pw, setPw] = useState<R | null>(null);
+  const [inviteOpen, setInviteOpen] = useState(false); const [invite, setInvite] = useState<{ link: string; email: string; expiresAt: string } | null>(null); const [copied, setCopied] = useState(false);
   return (
     <div>
-      <PageHeader title="Administration" subtitle="Utilisateurs, permissions, paramètres de l'entreprise et journal d'audit" actions={tab === "users" && me.role === "company_admin" && <Button onClick={() => setModal("new")}><Plus className="h-4 w-4" />Nouvel utilisateur</Button>} />
+      <PageHeader title="Administration" subtitle="Utilisateurs, permissions, paramètres de l'entreprise et journal d'audit" actions={tab === "users" && me.role === "company_admin" && <><Button variant="secondary" onClick={() => { setInvite(null); setInviteOpen(true); }}><Link2 className="h-4 w-4" />Inviter un coadministrateur</Button><Button onClick={() => setModal("new")}><Plus className="h-4 w-4" />Nouvel utilisateur</Button></>} />
       <Tabs value={tab} onChange={setTab} tabs={tabs} />
       {tab === "users" && <DataTable<R> loading={users.loading} rows={users.data} searchKeys={["name", "email"]} columns={[
         { key: "name", label: "Utilisateur", render: (u) => <div><div className="font-medium text-navy-900">{u.name}</div><div className="text-xs text-slate-500">{u.email}</div></div> }, { key: "role", label: "Rôle", render: (u) => <Badge tone="blue">{(ROLES as R)[u.role]}</Badge> },
@@ -49,8 +51,21 @@ export default function AdminPage() {
       {tab === "settings" && (settings.data ? <SettingsForm s={settings.data} done={settings.reload} /> : <Spinner />)}
       {tab === "audit" && <DataTable<R> loading={audit.loading} rows={audit.data} searchKeys={["userName", "action", "entity"]} columns={[{ key: "createdAt", label: "Date", render: (a) => fmtDateTime(a.createdAt) }, { key: "userName", label: "Utilisateur" }, { key: "action", label: "Action" }, { key: "entity", label: "Objet" }, { key: "details", label: "Détails", hideOnMobile: true, render: (a) => <span className="text-xs text-slate-500">{a.details ? JSON.stringify(a.details).slice(0, 90) : ""}</span> }]} />}
       <FormModal open={!!modal && (modal !== "new" || me.role === "company_admin")} onClose={() => setModal(null)} title={modal === "new" ? "Nouvel utilisateur" : "Modifier l'utilisateur"} initial={modal && modal !== "new" ? modal : { role: "sales" }}
-        fields={[{ name: "name", label: "Nom complet", required: true }, ...(modal === "new" ? [{ name: "email", label: "E-mail", type: "email" as const, required: true }, { name: "password", label: "Mot de passe initial", type: "password" as const, required: true, help: "10 caractères minimum, lettres et chiffres" }] : []), { name: "role", label: "Rôle", type: "select", required: true, options: roleOpts }]}
+        fields={[{ name: "name", label: "Nom complet", required: true }, ...(modal === "new" ? [{ name: "email", label: "E-mail", type: "email" as const, required: true }, { name: "password", label: "Mot de passe initial", type: "password" as const, required: true, help: "10 caractères minimum, lettres et chiffres" }] : []), { name: "role", label: "Rôle", type: "select", required: true, options: modal === "new" ? staffRoleOpts : roleOpts }]}
         onSubmit={async (v) => { if (modal === "new") await api("/admin/users", { body: v }); else await api(`/admin/users/${(modal as R).id}`, { method: "PATCH", body: { name: v.name, role: v.role } }); toast("Utilisateur enregistré"); users.reload(); }} />
+      <FormModal open={inviteOpen} onClose={() => setInviteOpen(false)} title="Inviter un coadministrateur" submitLabel="Créer le lien d'invitation"
+        fields={[{ name: "name", label: "Nom complet", required: true }, { name: "email", label: "Adresse e-mail", type: "email", required: true, help: "Le lien sera à transmettre à cette personne." }]}
+        onSubmit={async (v) => { const r = await api<{ token: string; email: string; expiresAt: string }>("/admin/admin-invitations", { body: v }); setInvite({ link: `${window.location.origin}/invitation/${r.token}`, email: r.email, expiresAt: r.expiresAt }); setCopied(false); }} />
+      {invite && <div className="fixed inset-0 z-[60] flex items-end justify-center bg-slate-900/50 p-0 sm:items-center sm:p-4"><Card className="w-full max-w-lg rounded-t-2xl sm:rounded-xl" title="Lien prêt à partager" actions={<button aria-label="Fermer" className="text-slate-500" onClick={() => setInvite(null)}>×</button>}>
+        <p className="mb-3 text-sm text-slate-600">Envoyez ce lien à <strong>{invite.email}</strong>. La personne choisira son mot de passe et rejoindra l’entreprise comme coadministrateur. Le lien expire dans 7 jours et ne peut être utilisé qu’une fois.</p>
+        <div className="break-all rounded-lg bg-slate-50 p-3 text-xs text-slate-700">{invite.link}</div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button onClick={async () => { await navigator.clipboard.writeText(invite.link); setCopied(true); }}><Copy className="h-4 w-4" />{copied ? "Lien copié" : "Copier le lien"}</Button>
+          <Button variant="secondary" onClick={async () => { const text = `Vous êtes invité(e) à rejoindre ${me.tenantName ?? "notre entreprise"} comme coadministrateur : ${invite.link}`; if (navigator.share) await navigator.share({ title: "Invitation N-Market Manager", text, url: invite.link }); else window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank", "noopener,noreferrer"); }}><Share2 className="h-4 w-4" />Partager</Button>
+        </div>
+        <p className="mt-3 text-xs text-slate-500">Expiration : {fmtDateTime(invite.expiresAt)}</p>
+        <p className="mt-2 text-xs text-amber-700">Ce lien donne les droits complets d’administration : transmettez-le uniquement à la bonne personne.</p>
+      </Card></div>}
       <FormModal open={!!pw} onClose={() => setPw(null)} title={`Réinitialiser le mot de passe — ${pw?.name ?? ""}`} fields={[{ name: "password", label: "Nouveau mot de passe", type: "password", required: true, help: "10 caractères minimum, lettres et chiffres" }]} onSubmit={async (v) => { await api(`/admin/users/${pw!.id}`, { method: "PATCH", body: v }); toast("Mot de passe modifié"); }} />
     </div>
   );

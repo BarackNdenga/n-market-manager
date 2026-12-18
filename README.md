@@ -22,7 +22,7 @@ npm run dev                     # http://localhost:3000
 ```
 Pour le développement local, définissez dans un fichier `.env` une `DATABASE_URL` pointant vers une base de développement uniquement. Pour la production sur **Hostinger VPS**, suivez `docs/DEPLOY.md` : Docker Compose, PostgreSQL non exposé sur Internet, Caddy/HTTPS, bootstrap initial et sauvegardes. L’hébergement mutualisé standard n’est pas la cible de déploiement de cette application.
 
-Aucun formulaire public ne permet de créer un compte. Le bootstrap initial du propriétaire de plateforme et de l'administrateur d'entreprise s'exécute dans le conteneur Railway. Ensuite, seul l'administrateur de l'entreprise peut créer des comptes depuis Administration → Utilisateurs ; le serveur applique cette règle même si un autre rôle reçoit `users.manage`.
+Aucun formulaire public ne permet de créer un compte. Le bootstrap initial du propriétaire de plateforme et de l'administrateur d'entreprise s'exécute dans le conteneur Railway. Ensuite, l'administrateur de l'entreprise peut créer les comptes de l'équipe depuis Administration → Utilisateurs ; le serveur applique cette règle même si un autre rôle reçoit `users.manage`. L'administrateur principal peut aussi inviter un coadministrateur : un lien unique, stocké sous forme hachée et valable 7 jours, permet au destinataire de choisir son mot de passe et de rejoindre l'entreprise. L'envoi est manuel (copie ou partage WhatsApp), aucun service e-mail n'est requis. Voir `docs/USER_GUIDE.md`.
 
 ## Tests
 ```bash
@@ -44,6 +44,7 @@ Les tests créent leurs propres entreprises jetables et les purgent ensuite. Cou
 | 15 | Points de vente | integration › 7. Points de vente |
 | 16 | Isolation entre entreprises (applicative + RLS) | integration › 10 · e2e › API autre entreprise |
 | 17 | Permissions | e2e › Permissions (RBAC) |
+| — | Invitation coadministrateur, acceptation à usage unique et droits | e2e › Invitations coadministrateur |
 | 18-19 | Export PDF / Excel | integration › 9 · e2e › exports |
 | 20 | Cohérence des rapports (tableau de bord = rapport ventes = compte 702) | integration › 8 |
 
@@ -62,3 +63,9 @@ Autres garanties testées : idempotence (clés dupliquées, requêtes concurrent
 - Comptabilité tenue en USD (devise de base) ; les opérations en CDF sont converties au taux enregistré sur le document. Un transfert interne exige deux comptes de même devise.
 - Les rapports d'états comptables ne disposent pas encore d'export PDF dédié (exports PDF/Excel des rapports métier disponibles).
 - Pas de module de paie ni de TVA détaillée.
+
+## Contributions
+Les contributions sont les bienvenues : ouvrez d'abord une issue pour décrire le besoin ou le bug, puis proposez une pull request ciblée avec les tests correspondants. Ne publiez jamais de secrets, mots de passe, données d'entreprise ou sauvegardes dans une issue ou une pull request.
+
+## Soutien
+Pour signaler un problème ou demander de l'aide sur ce dépôt, utilisez les [issues GitHub de N-Market Manager](https://github.com/BarackNdenga/n-market-manager/issues). Pour les problèmes de sécurité, ne publiez pas de détails exploitables dans une issue publique ; contactez directement le mainteneur du dépôt.

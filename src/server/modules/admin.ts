@@ -1,8 +1,9 @@
 /** Administration : entreprises (plateforme), utilisateurs, rôles configurables, paramètres, audit, initialisation. */
 import { z } from "zod";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { createHash, randomBytes } from "crypto";
+import { and, asc, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { accounts, auditLogs, glAccounts, journals, locations, rolePermissions, taxProfiles, tenants, users } from "@/db/schema";
+import { accounts, adminInvitations, auditLogs, glAccounts, journals, locations, rolePermissions, taxProfiles, tenants, users } from "@/db/schema";
 import { withTenant, type Tx } from "@/server/db/tx";
 import { hashPassword } from "@/server/auth/auth";
 import { AppError, audit, badRequest, conflict, notFound, type Ctx } from "@/server/lib/core";
@@ -94,6 +95,7 @@ export async function listUsers(ctx: Ctx) {
 export const userCreateSchema = z.object({ name: z.string().min(2), email: z.string().email(), role: TENANT_ROLE_ENUM, password: passwordSchema });
 export async function createUser(ctx: Ctx, i: z.infer<typeof userCreateSchema>) {
   if (ctx.role !== "company_admin") throw new AppError("Seul l'administrateur de l'entreprise peut créer un compte.", 403, "FORBIDDEN");
+  if (i.role === "company_admin") throw badRequest("Pour ajouter un coadministrateur, utilisez le bouton « Inviter un administrateur ».");
   const email = i.email.trim().toLowerCase();
   const passwordHash = await hashPassword(i.password);
   return withTenant(ctx.tenantId, async (tx) => {
@@ -101,6 +103,65 @@ export async function createUser(ctx: Ctx, i: z.infer<typeof userCreateSchema>) 
     const [u] = await tx.insert(users).values({ tenantId: ctx.tenantId, email, name: i.name, passwordHash, role: i.role }).returning(publicUser);
     await audit(tx, ctx, "create", "user", u.id, { email, role: i.role });
     return u;
+  });
+}
+
+const invitationTokenHash = (token: string) => createHash("sha256").update(token).digest("hex");
+export const adminInvitationSchema = z.object({ name: z.string().trim().min(2), email: z.string().trim().email() });
+async function requirePrimaryAdmin(tx: Tx, ctx: Ctx) {
+  const [profile] = await tx.select({ primaryAdminId: taxProfiles.primaryAdminId }).from(taxProfiles).where(eq(taxProfiles.tenantId, ctx.tenantId));
+  if (ctx.role !== "company_admin" || profile?.primaryAdminId !== ctx.userId) {
+    throw new AppError("Seul l'administrateur principal peut inviter un coadministrateur.", 403, "FORBIDDEN");
+  }
+}
+export async function createAdminInvitation(ctx: Ctx, input: z.infer<typeof adminInvitationSchema>) {
+  const email = input.email.trim().toLowerCase();
+  const token = randomBytes(32).toString("base64url");
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+  return withTenant(ctx.tenantId, async (tx) => {
+    await requirePrimaryAdmin(tx, ctx);
+    const [existing] = await tx.select({ id: users.id, tenantId: users.tenantId }).from(users).where(eq(users.email, email));
+    if (existing && existing.tenantId !== ctx.tenantId) throw conflict("Cette adresse e-mail est déjà rattachée à une autre entreprise.");
+    const [pending] = await tx.select({ id: adminInvitations.id }).from(adminInvitations)
+      .where(and(eq(adminInvitations.tenantId, ctx.tenantId), eq(adminInvitations.email, email), isNull(adminInvitations.acceptedAt), gt(adminInvitations.expiresAt, new Date())));
+    if (pending) throw conflict("Une invitation encore valide existe déjà pour cette adresse e-mail.");
+    await tx.insert(adminInvitations).values({ tenantId: ctx.tenantId, email, name: input.name.trim(), tokenHash: invitationTokenHash(token), invitedBy: ctx.userId, expiresAt });
+    await audit(tx, ctx, "invite", "admin_invitation", email, { email, expiresAt: expiresAt.toISOString() });
+    return { token, email, expiresAt };
+  });
+}
+export async function getAdminInvitation(token: string) {
+  const [invitation] = await db.select({ id: adminInvitations.id, email: adminInvitations.email, name: adminInvitations.name, tenantId: adminInvitations.tenantId, company: tenants.name, expiresAt: adminInvitations.expiresAt, acceptedAt: adminInvitations.acceptedAt })
+    .from(adminInvitations).innerJoin(tenants, eq(tenants.id, adminInvitations.tenantId))
+    .where(eq(adminInvitations.tokenHash, invitationTokenHash(token)));
+  if (!invitation || invitation.acceptedAt || invitation.expiresAt <= new Date()) throw notFound("Ce lien d'invitation est invalide, expiré ou déjà utilisé.");
+  return { email: invitation.email, name: invitation.name, company: invitation.company, expiresAt: invitation.expiresAt };
+}
+export const acceptAdminInvitationSchema = z.object({ token: z.string().min(32).max(128), password: passwordSchema });
+export async function acceptAdminInvitation(input: z.infer<typeof acceptAdminInvitationSchema>) {
+  const tokenHash = invitationTokenHash(input.token);
+  const passwordHash = await hashPassword(input.password);
+  const [candidate] = await db.select({ tenantId: adminInvitations.tenantId }).from(adminInvitations).where(eq(adminInvitations.tokenHash, tokenHash));
+  if (!candidate) throw notFound("Ce lien d'invitation est invalide, expiré ou déjà utilisé.");
+  return withTenant(candidate.tenantId, async (tx) => {
+    const [invitation] = await tx.update(adminInvitations).set({ acceptedAt: new Date() })
+      .where(and(eq(adminInvitations.tokenHash, tokenHash), isNull(adminInvitations.acceptedAt), gt(adminInvitations.expiresAt, new Date())))
+      .returning({ id: adminInvitations.id, tenantId: adminInvitations.tenantId, email: adminInvitations.email, name: adminInvitations.name });
+    if (!invitation) throw notFound("Ce lien d'invitation est invalide, expiré ou déjà utilisé.");
+    const [existing] = await tx.select().from(users).where(eq(users.email, invitation.email));
+    let userId: string;
+    if (existing) {
+      if (existing.tenantId !== invitation.tenantId) throw conflict("Cette adresse e-mail est déjà rattachée à une autre entreprise.");
+      userId = existing.id;
+      await tx.update(users).set({ name: invitation.name, passwordHash, role: "company_admin", active: true, failedAttempts: 0, lockedUntil: null })
+        .where(eq(users.id, userId));
+    } else {
+      const [createdUser] = await tx.insert(users).values({ tenantId: invitation.tenantId, email: invitation.email, name: invitation.name, passwordHash, role: "company_admin" }).returning({ id: users.id });
+      userId = createdUser.id;
+    }
+    const actor: Ctx = { tenantId: invitation.tenantId, userId, userName: invitation.name, role: "company_admin", permissions: ALL_PERMISSIONS };
+    await audit(tx, actor, "accept_invitation", "admin_invitation", invitation.id, { email: invitation.email });
+    return { ok: true, email: invitation.email, company: (await tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, invitation.tenantId)))[0]?.name };
   });
 }
 export const userUpdateSchema = z.object({
@@ -111,6 +172,7 @@ export async function updateUser(ctx: Ctx, id: string, i: z.infer<typeof userUpd
   return withTenant(ctx.tenantId, async (tx) => {
     const [target] = await tx.select().from(users).where(and(eq(users.id, id), eq(users.tenantId, ctx.tenantId)));
     if (!target) throw notFound("Utilisateur introuvable");
+    if (i.role === "company_admin" && target.role !== "company_admin") await requirePrimaryAdmin(tx, ctx);
     if ((target.role === "company_admin" || i.role === "company_admin") && ctx.role !== "company_admin") throw new AppError("Seul un administrateur peut modifier un administrateur.", 403, "FORBIDDEN");
     if (id === ctx.userId && (i.active === false || (i.role && i.role !== target.role))) throw badRequest("Vous ne pouvez pas désactiver ou rétrograder votre propre compte.");
     const patch: Partial<typeof users.$inferInsert> = {};

@@ -14,7 +14,7 @@ src/db/schema.ts         Schéma Drizzle (persistance) ; src/db/hardening.ts : R
 
 ## 2. Multi-tenant et sécurité
 - Chaque table métier porte `tenant_id` (FK `ON DELETE CASCADE`). Tous les services filtrent par tenant **et** s'exécutent sous le rôle PostgreSQL non-superuser `nmarket_app` avec une politique **RLS** `tenant_isolation` (`tenant_id = current_setting('app.tenant_id')`) : même un oubli de filtre applicatif ne fuit pas de données (testé).
-- Tables hors RLS : `tenants`, `users`, `sessions` (authentification, filtrées par code).
+- Tables hors RLS : `tenants`, `users`, `sessions` (authentification, filtrées par code). `admin_invitations` est isolée par tenant avec RLS ; son secret d'invitation est conservé uniquement sous forme de hash.
 - Authentification : Argon2id, session serveur (cookie HttpOnly, SameSite=Lax, Secure derrière HTTPS), jeton aléatoire 256 bits stocké haché SHA-256, verrouillage 15 min après 5 échecs, limitation de débit par IP.
 - RBAC : 9 rôles, permissions configurables par entreprise (`role_permissions`) ; l'administrateur de l'entreprise a toujours toutes les permissions. Le super administrateur n'a aucune permission métier.
 - Protection CSRF (contrôle `Origin` / `Sec-Fetch-Site`), validation Zod de toutes les entrées, requêtes paramétrées (pas de SQL concaténé), en-têtes de sécurité (`next.config.ts`), journal d'audit immuable.
@@ -24,7 +24,7 @@ src/db/schema.ts         Schéma Drizzle (persistance) ; src/db/hardening.ts : R
 ## 3. Modèle de données (résumé)
 | Domaine | Tables |
 |---|---|
-| Plateforme | `tenants`, `users`, `sessions`, `role_permissions`, `audit_logs`, `sequences`, `idempotency_keys`, `notifications` |
+| Plateforme | `tenants`, `users`, `sessions`, `admin_invitations` (jetons hachés, usage unique, expiration), `role_permissions`, `audit_logs`, `sequences`, `idempotency_keys`, `notifications` |
 | Référentiels | `products`, `customers`, `suppliers`, `points_of_sale`, `locations` (entrepôt, 1 par PDV) |
 | Stocks | `lots`, `stock_movements` (signés, immuables), `inventories`, `inventory_items` |
 | Achats | `purchase_orders(+items)`, `purchase_receipts(+items)`, `supplier_invoices`, `supplier_price_history` |

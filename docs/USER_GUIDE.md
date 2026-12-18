@@ -23,7 +23,9 @@ Chiffre d'affaires = ventes validées moins retours. Marge brute = CA − coût 
 Rien n'est supprimé. Une vente, une dépense ou un paiement erroné s'**annule** avec un motif : une contre-passation est enregistrée (stock, trésorerie, comptabilité) et reste visible dans l'historique et le journal d'audit.
 
 ## Administrateur
-Administration → Utilisateurs (création de nouveaux comptes exclusivement réservée à l'administrateur de l'entreprise ; rôles, désactivation et réinitialisation des mots de passe), Rôles et permissions (cocher les droits de chaque rôle), Paramètres (raison sociale, RCCM/ID NAT/NIF, taux de change, objectif mensuel de bénéfice, alerte de péremption), Journal d'audit. Il n'existe pas d'inscription publique.
+Administration → Utilisateurs permet de créer les comptes de l'équipe, de régler leurs rôles, de désactiver un compte et de réinitialiser son mot de passe. Pour prévoir une personne de remplacement, l'administrateur principal choisit **Inviter un coadministrateur**, saisit le nom et l'adresse e-mail, puis copie ou partage le lien affiché (par exemple dans WhatsApp). Le destinataire ouvre le lien, choisit son propre mot de passe et rejoint l'entreprise avec les droits d'administrateur. Le lien est utilisable une seule fois et expire après 7 jours. Il n'est pas envoyé automatiquement par e-mail : l'administrateur le transmet lui-même à la personne concernée. Un lien d'invitation donne accès à l'ensemble de l'entreprise ; ne le partagez qu'avec son destinataire.
+
+Les autres onglets permettent de régler les permissions des rôles, les paramètres (raison sociale, RCCM/ID NAT/NIF, taux de change, objectif mensuel de bénéfice, alerte de péremption) et de consulter le journal d'audit. Il n'existe pas d'inscription publique.
 
 ## Règles de sécurité alimentaire
 Les durées de conservation et limites qualité ne sont jamais proposées automatiquement : un responsable qualité compétent les valide et son nom est enregistré. Comptabilité : états provisoires, à faire valider par un professionnel comptable (onglet « Validation comptable »).
