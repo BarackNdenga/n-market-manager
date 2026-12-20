@@ -29,6 +29,13 @@
       "when": 1797595800000,
       "tag": "0003_admin_invitations",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797733950000,
+      "tag": "0004_admin_workspaces",
+      "breakpoints": true
     }
   ]
 }

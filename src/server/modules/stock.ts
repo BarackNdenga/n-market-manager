@@ -125,7 +125,7 @@ export async function moveBetween(tx: Tx, ctx: Ctx, p: {
 
 // ───────────── API : consultation ─────────────
 export async function stockLevels(ctx: Ctx, q: { kind?: string; search?: string }) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select p.id, p.name, p.sku, p.kind, p.unit, p.min_stock, p.sale_price, p.rotation,
         coalesce(sum(m.qty) filter (where loc.type = 'warehouse'), 0) as warehouse_qty,
@@ -148,7 +148,7 @@ export async function stockLevels(ctx: Ctx, q: { kind?: string; search?: string 
 }
 
 export async function lotsList(ctx: Ctx, q: { productId?: string; status?: string; search?: string; withStockOnly?: boolean }) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select l.id, l.product_id, l.lot_number, l.kind, l.quality_status, l.expiry_date, l.received_at, l.initial_qty, l.unit_cost, l.supplier_lot_ref,
         p.name as product_name, p.unit, s.name as supplier_name,
@@ -169,7 +169,7 @@ export async function lotsList(ctx: Ctx, q: { productId?: string; status?: strin
 }
 
 export async function movementsList(ctx: Ctx, q: { productId?: string; lotId?: string; type?: string; limit?: number }) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select m.id, m.reference, m.type, m.qty, m.unit_cost, m.movement_date, m.created_at, m.reason, m.source_type, m.source_id,
         p.name as product_name, p.unit, l.lot_number, loc.name as location_name
@@ -184,7 +184,7 @@ export async function movementsList(ctx: Ctx, q: { productId?: string; lotId?: s
 }
 
 export async function expiringLots(ctx: Ctx, days: number) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select l.id, l.lot_number, l.expiry_date, p.name as product_name, p.unit, sum(m.qty) as balance,
         (l.expiry_date - ${today()}::date) as days_left
@@ -211,8 +211,8 @@ export const adjustSchema = z.object({
   idempotencyKey: z.string().optional(),
 });
 export async function adjustStock(ctx: Ctx, i: z.infer<typeof adjustSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
-    const idem = await claimIdempotency(tx, ctx.tenantId, "stock.adjust", i.idempotencyKey);
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "stock.adjust", i.idempotencyKey);
     if (idem.replay) return { replay: true };
     await lockProducts(tx, ctx.tenantId, [i.productId]);
     const prod = await getProduct(tx, ctx.tenantId, i.productId);
@@ -244,7 +244,7 @@ export async function adjustStock(ctx: Ctx, i: z.infer<typeof adjustSchema>) {
         : [{ account: stockAccount(prod.kind), debit: value }, { account: "659", credit: value }],
     });
     await audit(tx, ctx, i.type, "stock", prod.id, { qty: signed, reason: i.reason });
-    await setIdempotencyResult(tx, ctx.tenantId, "stock.adjust", i.idempotencyKey, groupId);
+    await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "stock.adjust", i.idempotencyKey, groupId);
     return { ok: true, groupId, value };
   });
 }
@@ -254,7 +254,7 @@ export const transferSchema = z.object({
   qty: z.number().positive(), lotId: z.string().uuid().optional(),
 });
 export async function transferStock(ctx: Ctx, i: z.infer<typeof transferSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     await lockProducts(tx, ctx.tenantId, [i.productId]);
     const [to] = await tx.select().from(locations).where(and(eq(locations.id, i.toLocationId), eq(locations.tenantId, ctx.tenantId)));
     const [from] = await tx.select().from(locations).where(and(eq(locations.id, i.fromLocationId), eq(locations.tenantId, ctx.tenantId)));
@@ -271,7 +271,7 @@ export const inventorySchema = z.object({
   lines: z.array(z.object({ productId: z.string().uuid(), lotId: z.string().uuid(), countedQty: z.number().min(0) })).min(1),
 });
 export async function recordInventory(ctx: Ctx, i: z.infer<typeof inventorySchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     await lockProducts(tx, ctx.tenantId, i.lines.map((l) => l.productId));
     const number = await nextNumber(tx, ctx.tenantId, "inventory", "INV");
     const date = i.date ?? today();
@@ -301,7 +301,7 @@ export async function recordInventory(ctx: Ctx, i: z.infer<typeof inventorySchem
 
 export const lotQualitySchema = z.object({ status: z.enum(["approved", "quarantine", "rejected"]), reason: z.string().min(3) });
 export async function setLotQuality(ctx: Ctx, lotId: string, i: z.infer<typeof lotQualitySchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [lot] = await tx.select().from(lots).where(and(eq(lots.id, lotId), eq(lots.tenantId, ctx.tenantId)));
     if (!lot) throw notFound("Lot introuvable");
     if (lot.kind === "production" && lot.qualityStatus === "pending") throw badRequest("Un lot de production se valide via le contrôle qualité de la production.");
@@ -312,5 +312,5 @@ export async function setLotQuality(ctx: Ctx, lotId: string, i: z.infer<typeof l
 }
 
 export async function listLocations(ctx: Ctx) {
-  return withTenant(ctx.tenantId, (tx) => tx.select().from(locations).where(eq(locations.tenantId, ctx.tenantId)));
+  return withTenant(ctx.tenantId, ctx.workspaceId, (tx) => tx.select().from(locations).where(eq(locations.tenantId, ctx.tenantId)));
 }

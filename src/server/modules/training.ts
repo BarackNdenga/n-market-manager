@@ -12,17 +12,17 @@ const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 export const programSchema = z.object({ name: z.string().trim().min(2), domain: optStr, description: optStr, durationHours: z.number().int().min(0).default(0), price: z.number().min(0).default(0) });
 export const programPatchSchema = programSchema.partial().extend({ active: z.boolean().optional() });
 export async function listPrograms(ctx: Ctx) {
-  return withTenant(ctx.tenantId, (tx) => tx.select().from(programs).where(eq(programs.tenantId, ctx.tenantId)).orderBy(programs.name));
+  return withTenant(ctx.tenantId, ctx.workspaceId, (tx) => tx.select().from(programs).where(eq(programs.tenantId, ctx.tenantId)).orderBy(programs.name));
 }
 export async function createProgram(ctx: Ctx, i: z.infer<typeof programSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [p] = await tx.insert(programs).values({ tenantId: ctx.tenantId, ...i, price: String(i.price) }).returning();
     await audit(tx, ctx, "create", "program", p.id);
     return p;
   });
 }
 export async function updateProgram(ctx: Ctx, id: string, i: z.infer<typeof programPatchSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const { price, ...rest } = i;
     const [p] = await tx.update(programs).set({ ...rest, ...(price !== undefined ? { price: String(price) } : {}) }).where(and(eq(programs.id, id), eq(programs.tenantId, ctx.tenantId))).returning();
     if (!p) throw notFound("Programme introuvable");
@@ -37,7 +37,7 @@ export const beneficiarySchema = z.object({
 });
 export const beneficiaryPatchSchema = beneficiarySchema.partial().extend({ status: z.enum(["active", "completed", "suspended"]).optional(), recommendations: optStr });
 export async function listBeneficiaries(ctx: Ctx, q: { status?: string; search?: string }) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select b.*, p.name as program_name,
         coalesce((select sum(pay.amount) from payments pay where pay.beneficiary_id = b.id and pay.status = 'validated'), 0) as paid,
@@ -54,7 +54,7 @@ export async function listBeneficiaries(ctx: Ctx, q: { status?: string; search?:
   });
 }
 export async function createBeneficiary(ctx: Ctx, i: z.infer<typeof beneficiarySchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const code = await nextNumber(tx, ctx.tenantId, "beneficiary", "BEN");
     const [b] = await tx.insert(beneficiaries).values({ tenantId: ctx.tenantId, ...i, code, programId: i.programId ?? null, startDate: i.startDate ?? null, agreedFee: String(i.agreedFee) }).returning();
     await audit(tx, ctx, "create", "beneficiary", b.id, { code });
@@ -62,7 +62,7 @@ export async function createBeneficiary(ctx: Ctx, i: z.infer<typeof beneficiaryS
   });
 }
 export async function updateBeneficiary(ctx: Ctx, id: string, i: z.infer<typeof beneficiaryPatchSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const { agreedFee, programId, startDate, ...rest } = i;
     const patch = { ...rest, ...(agreedFee !== undefined ? { agreedFee: String(agreedFee) } : {}), ...(programId !== undefined ? { programId } : {}), ...(startDate !== undefined ? { startDate } : {}) };
     const [b] = await tx.update(beneficiaries).set(patch).where(and(eq(beneficiaries.id, id), eq(beneficiaries.tenantId, ctx.tenantId))).returning();
@@ -72,7 +72,7 @@ export async function updateBeneficiary(ctx: Ctx, id: string, i: z.infer<typeof 
   });
 }
 export async function beneficiaryDetail(ctx: Ctx, id: string) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [b] = await tx.select().from(beneficiaries).where(and(eq(beneficiaries.id, id), eq(beneficiaries.tenantId, ctx.tenantId)));
     if (!b) throw notFound("Bénéficiaire introuvable");
     const [prog] = b.programId ? await tx.select().from(programs).where(eq(programs.id, b.programId)) : [null];
@@ -85,7 +85,7 @@ export async function beneficiaryDetail(ctx: Ctx, id: string) {
 }
 export const noteSchema = z.object({ type: z.enum(["result", "recommendation", "note"]), content: z.string().trim().min(3) });
 export async function addNote(ctx: Ctx, id: string, i: z.infer<typeof noteSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [b] = await tx.select({ id: beneficiaries.id }).from(beneficiaries).where(and(eq(beneficiaries.id, id), eq(beneficiaries.tenantId, ctx.tenantId)));
     if (!b) throw notFound("Bénéficiaire introuvable");
     const [n] = await tx.insert(beneficiaryNotes).values({ tenantId: ctx.tenantId, beneficiaryId: id, type: i.type, content: i.content, authorName: ctx.userName }).returning();
@@ -95,7 +95,7 @@ export async function addNote(ctx: Ctx, id: string, i: z.infer<typeof noteSchema
 }
 export const benefPaySchema = z.object({ accountId: z.string().uuid(), amount: z.number().positive(), method: z.string().optional(), date: dateStr.optional() });
 export async function payBeneficiary(ctx: Ctx, id: string, i: z.infer<typeof benefPaySchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [b] = await tx.select().from(beneficiaries).where(and(eq(beneficiaries.id, id), eq(beneficiaries.tenantId, ctx.tenantId)));
     if (!b) throw notFound("Bénéficiaire introuvable");
     const acc = await getAccount(tx, ctx.tenantId, i.accountId);
@@ -114,7 +114,7 @@ export const sessionSchema = z.object({
   beneficiaryIds: z.array(z.string().uuid()).default([]),
 });
 export async function createSession(ctx: Ctx, i: z.infer<typeof sessionSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const { beneficiaryIds, ...rest } = i;
     const [s] = await tx.insert(trainingSessions).values({ tenantId: ctx.tenantId, ...rest, programId: i.programId ?? null, trainerId: ctx.userId, trainerName: i.trainerName ?? ctx.userName }).returning();
     if (beneficiaryIds.length) await tx.insert(attendances).values(beneficiaryIds.map((b) => ({ tenantId: ctx.tenantId, sessionId: s.id, beneficiaryId: b })));
@@ -124,7 +124,7 @@ export async function createSession(ctx: Ctx, i: z.infer<typeof sessionSchema>) 
 }
 export const sessionStatusSchema = z.object({ status: z.enum(["planned", "done", "cancelled"]) });
 export async function setSessionStatus(ctx: Ctx, id: string, status: string) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [s] = await tx.update(trainingSessions).set({ status }).where(and(eq(trainingSessions.id, id), eq(trainingSessions.tenantId, ctx.tenantId))).returning();
     if (!s) throw notFound("Séance introuvable");
     await audit(tx, ctx, "status", "training_session", id, { status });
@@ -132,7 +132,7 @@ export async function setSessionStatus(ctx: Ctx, id: string, status: string) {
   });
 }
 export async function listSessions(ctx: Ctx, q: { from?: string; to?: string }) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select s.*, p.name as program_name,
         coalesce((select json_agg(json_build_object('beneficiaryId', a.beneficiary_id, 'name', b.full_name, 'present', a.present, 'score', a.score, 'comment', a.comment) order by b.full_name)
@@ -147,7 +147,7 @@ export const attendanceSchema = z.object({
   rows: z.array(z.object({ beneficiaryId: z.string().uuid(), present: z.boolean(), score: z.number().min(0).max(100).nullish(), comment: z.string().nullish() })).min(1),
 });
 export async function setAttendance(ctx: Ctx, sessionId: string, rows: z.infer<typeof attendanceSchema>["rows"]) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [s] = await tx.select().from(trainingSessions).where(and(eq(trainingSessions.id, sessionId), eq(trainingSessions.tenantId, ctx.tenantId)));
     if (!s) throw notFound("Séance introuvable");
     for (const r of rows) {

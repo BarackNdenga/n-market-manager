@@ -17,6 +17,7 @@ export const conflict = (m: string) => new AppError(m, 409, "CONFLICT");
 
 export type Ctx = {
   tenantId: string;
+  workspaceId: string;
   userId: string;
   userName: string;
   role: string;
@@ -42,18 +43,18 @@ export async function nextNumber(tx: Tx, tenantId: string, key: string, prefix: 
 }
 
 /** Idempotence : une même clé ne peut produire qu'une seule opération. */
-export async function claimIdempotency(tx: Tx, tenantId: string, scope: string, key?: string | null) {
+export async function claimIdempotency(tx: Tx, tenantId: string, workspaceId: string, scope: string, key?: string | null) {
   if (!key) return { replay: false as const };
   const r = await tx.execute(sql`
-    insert into idempotency_keys (tenant_id, scope, key) values (${tenantId}, ${scope}, ${key})
+    insert into idempotency_keys (tenant_id, workspace_id, scope, key) values (${tenantId}, ${workspaceId}, ${scope}, ${key})
     on conflict do nothing returning key`);
   if (r.rows.length) return { replay: false as const };
-  const e = await tx.execute(sql`select result_id from idempotency_keys where tenant_id = ${tenantId} and scope = ${scope} and key = ${key}`);
+  const e = await tx.execute(sql`select result_id from idempotency_keys where tenant_id = ${tenantId} and workspace_id = ${workspaceId} and scope = ${scope} and key = ${key}`);
   return { replay: true as const, resultId: ((e.rows[0] as { result_id: string | null } | undefined)?.result_id) ?? null };
 }
-export async function setIdempotencyResult(tx: Tx, tenantId: string, scope: string, key: string | null | undefined, resultId: string) {
+export async function setIdempotencyResult(tx: Tx, tenantId: string, workspaceId: string, scope: string, key: string | null | undefined, resultId: string) {
   if (!key) return;
-  await tx.execute(sql`update idempotency_keys set result_id = ${resultId} where tenant_id = ${tenantId} and scope = ${scope} and key = ${key}`);
+  await tx.execute(sql`update idempotency_keys set result_id = ${resultId} where tenant_id = ${tenantId} and workspace_id = ${workspaceId} and scope = ${scope} and key = ${key}`);
 }
 
 export async function audit(tx: Tx, ctx: Ctx, action: string, entity: string, entityId?: string | null, details?: unknown) {

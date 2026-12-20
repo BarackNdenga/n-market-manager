@@ -11,8 +11,8 @@ export const deliverySchema = z.object({
   items: z.array(z.object({ productId: z.string().uuid(), qty: z.number().positive() })).min(1), idempotencyKey: z.string().optional(),
 });
 export async function createDelivery(ctx: Ctx, i: z.infer<typeof deliverySchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
-    const idem = await claimIdempotency(tx, ctx.tenantId, "delivery", i.idempotencyKey);
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "delivery", i.idempotencyKey);
     if (idem.replay) return { replay: true, id: idem.resultId };
     const [pos] = await tx.select().from(pointsOfSale).where(and(eq(pointsOfSale.id, i.posId), eq(pointsOfSale.tenantId, ctx.tenantId)));
     if (!pos) throw notFound("Point de vente introuvable");
@@ -32,13 +32,13 @@ export async function createDelivery(ctx: Ctx, i: z.infer<typeof deliverySchema>
       await tx.insert(deliveryItems).values(allocs.map((a) => ({ tenantId: ctx.tenantId, deliveryId: d.id, productId: it.productId, lotId: a.lotId, qty: String(a.qty), unitCost: String(a.unitCost) })));
     }
     await audit(tx, ctx, "create", "delivery", d.id, { number, pos: pos.name, direction: i.direction });
-    await setIdempotencyResult(tx, ctx.tenantId, "delivery", i.idempotencyKey, d.id);
+    await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "delivery", i.idempotencyKey, d.id);
     return { id: d.id, number };
   });
 }
 
 export async function listDeliveries(ctx: Ctx, q: { posId?: string }) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select d.id, d.number, d.direction, d.delivery_date, d.notes, pos.name as pos_name,
         (select coalesce(json_agg(json_build_object('product', p.name, 'lot', l.lot_number, 'qty', di.qty)), '[]')
@@ -51,7 +51,7 @@ export async function listDeliveries(ctx: Ctx, q: { posId?: string }) {
 }
 
 export async function posPerformance(ctx: Ctx, q: { from?: string; to?: string }) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select pos.id, pos.name, pos.address, pos.manager_name, pos.phone, pos.restock_frequency_days, pos.active,
         coalesce((select sum(di.qty) from deliveries d join delivery_items di on di.delivery_id = d.id where d.pos_id = pos.id and d.direction = 'out'
@@ -87,7 +87,7 @@ export async function posPerformance(ctx: Ctx, q: { from?: string; to?: string }
 export async function posDetail(ctx: Ctx, id: string) {
   const perf = (await posPerformance(ctx, {})).find((p) => p.id === id);
   if (!perf) throw notFound("Point de vente introuvable");
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const stock = await tx.execute(sql`
       select p.name, p.unit, sum(m.qty) as qty from stock_movements m join locations l on l.id = m.location_id join products p on p.id = m.product_id
       where l.pos_id = ${id} and m.tenant_id = ${ctx.tenantId} group by p.id having sum(m.qty) <> 0 order by p.name`);

@@ -24,7 +24,7 @@ async function downstreamLotIds(tx: Tx, tenantId: string, lotId: string): Promis
 }
 
 export async function lotTrace(ctx: Ctx, lotId: string) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const lr = await tx.execute(sql`
       select l.*, p.name as product_name, p.sku, p.unit, p.kind, s.name as supplier_name
       from lots l join products p on p.id = l.product_id left join suppliers s on s.id = l.supplier_id
@@ -81,7 +81,7 @@ export async function lotTrace(ctx: Ctx, lotId: string) {
 
 /** Rappel de lot : retrouve immédiatement tous les clients et points de vente ayant reçu le lot (et ses lots dérivés). */
 export async function lotRecall(ctx: Ctx, lotId: string) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const exists = await tx.execute(sql`select 1 from lots where id = ${lotId} and tenant_id = ${ctx.tenantId}`);
     if (!exists.rows.length) throw notFound("Lot introuvable");
     const ids = await downstreamLotIds(tx, ctx.tenantId, lotId);

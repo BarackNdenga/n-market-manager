@@ -38,7 +38,7 @@ addPublic("POST", "/auth/login", { summary: "Connexion", tag: "Authentification"
   const secure = origin.startsWith("https") ? "; Secure" : "";
   const { authFromToken } = await import("@/server/auth/auth");
   const a = await authFromToken(token);
-  if (a?.ctx) await withTenant(a.ctx.tenantId, (tx) => audit(tx, a.ctx!, "login", "session", null, { ip }));
+  if (a?.ctx) await withTenant(a.ctx.tenantId, a.ctx.workspaceId, (tx) => audit(tx, a.ctx!, "login", "session", null, { ip }));
   return new Response(JSON.stringify({ user: a?.user }), {
     headers: { "content-type": "application/json", "cache-control": "no-store", "set-cookie": `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}` },
   });
@@ -75,7 +75,7 @@ route.get("/admin/settings", { summary: "Paramètres de l'entreprise", tag: "Adm
 route.patch("/admin/settings", { summary: "Modifier les paramètres", tag: "Administration", perm: "settings.manage", schema: admin.settingsSchema }, async ({ ctx, body }) => admin.updateSettings(ctx, body));
 route.get("/admin/audit", { summary: "Journal d'audit", tag: "Administration", perm: "audit.view" }, async ({ ctx }) => admin.listAudit(ctx));
 route.get("/team", { summary: "Membres de l'équipe (sélection de responsables)", tag: "Administration", auth: "tenant" }, async ({ ctx }) =>
-  db.select({ id: users.id, name: users.name, role: users.role }).from(users).where(and(eq(users.tenantId, ctx.tenantId), eq(users.active, true))).orderBy(asc(users.name)));
+  db.select({ id: users.id, name: users.name, role: users.role }).from(users).where(and(eq(users.tenantId, ctx.tenantId), eq(users.workspaceId, ctx.workspaceId), eq(users.active, true))).orderBy(asc(users.name)));
 
 // ───────────── Tableau de bord, recherche, notifications ─────────────
 route.get("/dashboard", { summary: "Indicateurs et graphiques", tag: "Tableau de bord", perm: "dashboard.view" }, async ({ ctx, query }) => {
@@ -160,7 +160,7 @@ route.post("/costing/price", { summary: "Prix de vente nécessaire (marge cible 
 route.get("/margins", { summary: "Marge brute, marge sur coût variable, résultat net", tag: "Rentabilité", perm: "costing.view" }, async ({ ctx, query }) => {
   const to = qs(query, "to") ?? today();
   const from = qs(query, "from") ?? addDays(to, -29);
-  return withTenant(ctx.tenantId, (tx) => reports.periodResult(tx, ctx.tenantId, from, to));
+  return withTenant(ctx.tenantId, ctx.workspaceId, (tx) => reports.periodResult(tx, ctx.tenantId, from, to));
 });
 
 // ───────────── Traçabilité ─────────────

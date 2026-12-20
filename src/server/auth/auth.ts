@@ -30,11 +30,12 @@ export function rateLimit(key: string, max: number, windowMs: number) {
   if (h.n > max) throw new AppError("Trop de tentatives. Réessayez plus tard.", 429, "RATE_LIMITED");
 }
 
-export async function loadPermissions(tenantId: string | null, role: string): Promise<string[]> {
+export async function loadPermissions(tenantId: string | null, workspaceId: string | null, role: string): Promise<string[]> {
   if (role === "super_admin") return ["platform.manage"];
   if (role === "company_admin" || !tenantId) return ALL_PERMISSIONS;
-  const rows = await withTenant(tenantId, (tx) =>
-    tx.select().from(rolePermissions).where(and(eq(rolePermissions.tenantId, tenantId), eq(rolePermissions.role, role))));
+  if (!workspaceId) return [];
+  const rows = await withTenant(tenantId, workspaceId, (tx) =>
+    tx.select().from(rolePermissions).where(and(eq(rolePermissions.tenantId, tenantId), eq(rolePermissions.workspaceId, workspaceId), eq(rolePermissions.role, role))));
   const custom = rows[0]?.permissions;
   return custom ?? DEFAULT_ROLE_PERMISSIONS[role as Exclude<Role, "super_admin">] ?? [];
 }
@@ -58,6 +59,7 @@ export async function login(email: string, password: string, ip: string, ua: str
     throw new AppError("Identifiants invalides.", 401, "UNAUTHORIZED");
   }
   if (!u.active) throw new AppError("Compte désactivé. Contactez votre administrateur.", 403, "DISABLED");
+  if (u.tenantId && !u.workspaceId) throw new AppError("Compte en quarantaine : aucun espace administrateur n’a pu être attribué de manière certaine. Contactez le support.", 403, "WORKSPACE_UNASSIGNED");
   if (u.tenantId) {
     const [t] = await db.select({ active: tenants.active }).from(tenants).where(eq(tenants.id, u.tenantId));
     if (!t?.active) throw new AppError("Entreprise suspendue. Contactez le support.", 403, "TENANT_DISABLED");
@@ -65,7 +67,7 @@ export async function login(email: string, password: string, ip: string, ua: str
   await db.update(users).set({ failedAttempts: 0, lockedUntil: null, lastLoginAt: new Date() }).where(eq(users.id, u.id));
   const token = randomBytes(32).toString("base64url");
   await db.insert(sessions).values({
-    id: sha256(token), userId: u.id, tenantId: u.tenantId, ip, userAgent: ua.slice(0, 250),
+    id: sha256(token), userId: u.id, tenantId: u.tenantId, workspaceId: u.workspaceId, ip, userAgent: ua.slice(0, 250),
     expiresAt: new Date(Date.now() + SESSION_HOURS * 3600_000),
   });
   return { token, maxAge: SESSION_HOURS * 3600 };
@@ -80,7 +82,7 @@ export type Auth = { user: SessionUser; ctx: Ctx | null };
 export async function authFromToken(token: string | undefined | null): Promise<Auth | null> {
   if (!token) return null;
   const rows = await db
-    .select({ u: users, tName: tenants.name, tActive: tenants.active })
+    .select({ u: users, tName: tenants.name, tActive: tenants.active, workspaceId: sessions.workspaceId })
     .from(sessions)
     .innerJoin(users, eq(users.id, sessions.userId))
     .leftJoin(tenants, eq(tenants.id, users.tenantId))
@@ -88,13 +90,14 @@ export async function authFromToken(token: string | undefined | null): Promise<A
     .limit(1);
   const r = rows[0];
   if (!r || !r.u.active || (r.u.tenantId && !r.tActive)) return null;
-  const permissions = await loadPermissions(r.u.tenantId, r.u.role);
+  if (r.u.tenantId && (!r.u.workspaceId || !r.workspaceId || r.u.workspaceId !== r.workspaceId)) return null;
+  const permissions = await loadPermissions(r.u.tenantId, r.u.workspaceId, r.u.role);
   const user: SessionUser = {
     id: r.u.id, name: r.u.name, email: r.u.email, role: r.u.role as Role,
-    tenantId: r.u.tenantId, tenantName: r.tName ?? null, permissions,
+    tenantId: r.u.tenantId, tenantName: r.tName ?? null, workspaceId: r.u.workspaceId, permissions,
   };
   const ctx: Ctx | null = r.u.tenantId
-    ? { tenantId: r.u.tenantId, userId: r.u.id, userName: r.u.name, role: r.u.role, permissions }
+    ? { tenantId: r.u.tenantId, workspaceId: r.u.workspaceId!, userId: r.u.id, userName: r.u.name, role: r.u.role, permissions }
     : null;
   return { user, ctx };
 }

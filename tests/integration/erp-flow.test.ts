@@ -20,7 +20,7 @@ import * as exp from "@/server/modules/exports";
 import { today } from "@/server/lib/core";
 import type { Ctx } from "@/server/lib/core";
 
-let A: { tenantId: string; ctx: Ctx }, B: { tenantId: string; ctx: Ctx };
+let A: { tenantId: string; workspaceId: string; ctx: Ctx }, B: { tenantId: string; workspaceId: string; ctx: Ctx };
 const ids: Record<string, string> = {};
 const n = (v: unknown) => Number(v);
 const levels = async (ctx: Ctx) => Object.fromEntries((await stock.stockLevels(ctx, {})).map((l) => [l.name, l]));
@@ -152,9 +152,9 @@ describe("5. Dépenses et trésorerie", () => {
     await fin.createExpense(A.ctx, fin.expenseSchema.parse({ category: "transport", description: "Livraison", amount: 20, accountId: ids.cash }));
     expect((await fin.listAccounts(A.ctx)).find((a) => a.id === ids.cash)!.balance).toBe(410); // 500 −100 +12 +18 −20
     ids.bank = (await fin.createAccount(A.ctx, fin.accountSchema.parse({ name: "Banque test", type: "bank", currency: "USD" }))).id;
-    const before = await withTenant(A.tenantId, (tx) => reports.periodResult(tx, A.tenantId, "2000-01-01", today()));
+    const before = await withTenant(A.tenantId, A.workspaceId, (tx) => reports.periodResult(tx, A.tenantId, "2000-01-01", today()));
     await fin.createTransfer(A.ctx, { fromAccountId: ids.cash, toAccountId: ids.bank, amount: 50 });
-    const after = await withTenant(A.tenantId, (tx) => reports.periodResult(tx, A.tenantId, "2000-01-01", today()));
+    const after = await withTenant(A.tenantId, A.workspaceId, (tx) => reports.periodResult(tx, A.tenantId, "2000-01-01", today()));
     expect(after.expensesTotal).toBe(before.expensesTotal); expect(after.revenue).toBe(before.revenue);
     const accs = await fin.listAccounts(A.ctx);
     expect(accs.find((a) => a.id === ids.cash)!.balance).toBe(360); expect(accs.find((a) => a.id === ids.bank)!.balance).toBe(50);
@@ -222,14 +222,14 @@ describe("8. Retours, annulations, comptabilité, rapports", () => {
     expect((await sales.getSale(A.ctx, (s as { id: string }).id)).sale.status).toBe("cancelled");
   });
   it("les mouvements de stock sont immuables", async () => {
-    await expect(withTenant(A.tenantId, (tx) => tx.execute(sql`update stock_movements set qty = 999`))).rejects.toThrow();
-    await expect(withTenant(A.tenantId, (tx) => tx.execute(sql`delete from fin_transactions`))).rejects.toThrow();
+    await expect(withTenant(A.tenantId, A.workspaceId, (tx) => tx.execute(sql`update stock_movements set qty = 999`))).rejects.toThrow();
+    await expect(withTenant(A.tenantId, A.workspaceId, (tx) => tx.execute(sql`delete from fin_transactions`))).rejects.toThrow();
   });
   it("la balance est équilibrée et refuse toute écriture déséquilibrée", async () => {
     const tb = await acc.trialBalance(A.ctx, null, null);
     expect(tb.balanced).toBe(true); expect(tb.totalDebit).toBeGreaterThan(0);
     await expect(acc.createManualEntry(A.ctx, acc.manualEntrySchema.parse({ date: today(), label: "Déséquilibrée", lines: [{ account: "571", debit: 10 }, { account: "702", credit: 9 }] }))).rejects.toThrow(/déséquilibrée/);
-    const dbErr = await withTenant(A.tenantId, async (tx) => {
+    const dbErr = await withTenant(A.tenantId, A.workspaceId, async (tx) => {
       const e = await tx.execute(sql`insert into journal_entries (tenant_id, number, journal_code, entry_date, label) values (${A.tenantId}, 'X-1', 'OD', ${today()}::date, 'x') returning id`);
       const id = (e.rows[0] as { id: string }).id;
       await tx.execute(sql`insert into journal_lines (tenant_id, entry_id, account_code, debit, credit) values (${A.tenantId}, ${id}, '571', 5, 0)`);
@@ -280,10 +280,10 @@ describe("10. Isolation entre entreprises — test 16", () => {
     await expect(sales.createSale(B.ctx, sales.saleSchema.parse({ items: [{ productId: ids.jam, qty: 1, unitPrice: 1 }] }))).rejects.toThrow();
   });
   it("la sécurité au niveau des lignes PostgreSQL (RLS) bloque l'accès direct", async () => {
-    const rows = await withTenant(B.tenantId, (tx) => tx.execute(sql`select * from products`));
+    const rows = await withTenant(B.tenantId, B.workspaceId, (tx) => tx.execute(sql`select * from products`));
     expect(rows.rows.length).toBe(0);
-    const own = await withTenant(A.tenantId, (tx) => tx.execute(sql`select * from products`));
+    const own = await withTenant(A.tenantId, A.workspaceId, (tx) => tx.execute(sql`select * from products`));
     expect(own.rows.length).toBe(3);
-    await expect(withTenant(B.tenantId, (tx) => tx.execute(sql`insert into customers (tenant_id, code, name) values (${A.tenantId}, 'HACK', 'hack')`))).rejects.toThrow();
+    await expect(withTenant(B.tenantId, B.workspaceId, (tx) => tx.execute(sql`insert into customers (tenant_id, code, name) values (${A.tenantId}, 'HACK', 'hack')`))).rejects.toThrow();
   });
 });

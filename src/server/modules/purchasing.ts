@@ -15,7 +15,7 @@ export const orderSchema = z.object({
   items: z.array(z.object({ productId: z.string().uuid(), qty: z.number().positive(), unitPrice: z.number().min(0) })).min(1, "Ajoutez au moins une ligne"),
 });
 export async function createOrder(ctx: Ctx, i: z.infer<typeof orderSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [s] = await tx.select().from(suppliers).where(and(eq(suppliers.id, i.supplierId), eq(suppliers.tenantId, ctx.tenantId)));
     if (!s) throw notFound("Fournisseur introuvable");
     const pids = i.items.map((x) => x.productId);
@@ -34,7 +34,7 @@ export async function createOrder(ctx: Ctx, i: z.infer<typeof orderSchema>) {
 }
 
 export async function listOrders(ctx: Ctx, q: { status?: string }) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select o.id, o.number, o.order_date, o.expected_date, o.status, o.currency, o.total, s.name as supplier_name
       from purchase_orders o join suppliers s on s.id = o.supplier_id
@@ -43,7 +43,7 @@ export async function listOrders(ctx: Ctx, q: { status?: string }) {
   });
 }
 export async function getOrder(ctx: Ctx, id: string) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [o] = await tx.select().from(purchaseOrders).where(and(eq(purchaseOrders.id, id), eq(purchaseOrders.tenantId, ctx.tenantId)));
     if (!o) throw notFound("Commande introuvable");
     const items = await tx.execute(sql`select i.id, i.product_id, i.qty, i.unit_price, i.received_qty, p.name as product_name, p.unit, p.kind from purchase_order_items i join products p on p.id = i.product_id where i.order_id = ${id} order by p.name`);
@@ -54,7 +54,7 @@ export async function getOrder(ctx: Ctx, id: string) {
   });
 }
 export async function cancelOrder(ctx: Ctx, id: string, reason: string) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [o] = await tx.select().from(purchaseOrders).where(and(eq(purchaseOrders.id, id), eq(purchaseOrders.tenantId, ctx.tenantId))).for("update");
     if (!o) throw notFound("Commande introuvable");
     if (o.status !== "ordered") throw conflict("Seule une commande sans réception peut être annulée.");
@@ -92,8 +92,8 @@ export const receiveSchema = z.object({
   idempotencyKey: z.string().optional(),
 });
 export async function receiveOrder(ctx: Ctx, orderId: string, i: z.infer<typeof receiveSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
-    const idem = await claimIdempotency(tx, ctx.tenantId, "po.receive", i.idempotencyKey);
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "po.receive", i.idempotencyKey);
     if (idem.replay) return { replay: true, receiptId: idem.resultId };
     const [o] = await tx.select().from(purchaseOrders).where(and(eq(purchaseOrders.id, orderId), eq(purchaseOrders.tenantId, ctx.tenantId))).for("update");
     if (!o) throw notFound("Commande introuvable");
@@ -150,24 +150,24 @@ export async function receiveOrder(ctx: Ctx, orderId: string, i: z.infer<typeof 
     });
     if (i.paidNow) await payInvoiceTx(tx, ctx, inv.id, i.paidNow);
     await audit(tx, ctx, "receive", "purchase_order", orderId, { receipt: number, total: invoiceTotal });
-    await setIdempotencyResult(tx, ctx.tenantId, "po.receive", i.idempotencyKey, rc.id);
+    await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "po.receive", i.idempotencyKey, rc.id);
     return { receiptId: rc.id, number, invoiceId: inv.id, invoiceNumber: invNumber, invoiceTotal };
   });
 }
 
 export const payInvoiceSchema = z.object({ accountId: z.string().uuid(), amount: z.number().positive(), method: z.string().optional(), date: dateStr.optional(), idempotencyKey: z.string().optional() });
 export async function paySupplierInvoice(ctx: Ctx, invoiceId: string, i: z.infer<typeof payInvoiceSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
-    const idem = await claimIdempotency(tx, ctx.tenantId, "supplier.pay", i.idempotencyKey);
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "supplier.pay", i.idempotencyKey);
     if (idem.replay) return { replay: true };
     const p = await payInvoiceTx(tx, ctx, invoiceId, i);
-    await setIdempotencyResult(tx, ctx.tenantId, "supplier.pay", i.idempotencyKey, p.id);
+    await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "supplier.pay", i.idempotencyKey, p.id);
     return p;
   });
 }
 
 export async function listSupplierInvoices(ctx: Ctx, q: { status?: string; supplierId?: string }) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select i.id, i.number, i.invoice_date, i.due_date, i.currency, i.total, i.paid, i.status, i.supplier_ref, s.name as supplier_name
       from supplier_invoices i join suppliers s on s.id = i.supplier_id

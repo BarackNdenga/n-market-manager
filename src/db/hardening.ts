@@ -1,6 +1,6 @@
 /**
  * Durcissement PostgreSQL (idempotent) :
- *  - RLS : chaque table portant tenant_id n'est accessible qu'au tenant courant (app.tenant_id)
+ *  - RLS : chaque table portant tenant_id est limitée au tenant et, si présente, au workspace admin courant
  *  - immutabilité : stock_movements, fin_transactions, journal_entries, journal_lines, audit_logs
  *  - équilibre débit/crédit des écritures (contrainte différée vérifiée au COMMIT)
  *  - contraintes CHECK de cohérence
@@ -25,9 +25,25 @@ DO $$ DECLARE r record; BEGIN
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', r.table_name);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', r.table_name);
     EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', r.table_name);
-    EXECUTE format('CREATE POLICY tenant_isolation ON %I USING (tenant_id = nullif(current_setting(''app.tenant_id'', true), '''')::uuid) WITH CHECK (tenant_id = nullif(current_setting(''app.tenant_id'', true), '''')::uuid)', r.table_name);
+    IF EXISTS (
+      SELECT 1 FROM information_schema.columns c
+      WHERE c.table_schema = 'public' AND c.table_name = r.table_name AND c.column_name = 'workspace_id'
+    ) THEN
+      EXECUTE format(
+        'CREATE POLICY tenant_isolation ON %I USING (tenant_id = nullif(current_setting(''app.tenant_id'', true), '''')::uuid AND workspace_id = nullif(current_setting(''app.workspace_id'', true), '''')::uuid) WITH CHECK (tenant_id = nullif(current_setting(''app.tenant_id'', true), '''')::uuid AND workspace_id = nullif(current_setting(''app.workspace_id'', true), '''')::uuid)',
+        r.table_name
+      );
+    ELSE
+      EXECUTE format('CREATE POLICY tenant_isolation ON %I USING (tenant_id = nullif(current_setting(''app.tenant_id'', true), '''')::uuid) WITH CHECK (tenant_id = nullif(current_setting(''app.tenant_id'', true), '''')::uuid)', r.table_name);
+    END IF;
   END LOOP;
 END $$;
+
+-- A public invitation URL is a bearer capability: permit a single row lookup by
+-- its unguessable hash, without granting cross-workspace enumeration.
+DROP POLICY IF EXISTS invitation_token_read ON admin_invitations;
+CREATE POLICY invitation_token_read ON admin_invitations FOR SELECT
+  USING (token_hash = current_setting('app.invitation_token_hash', true));
 
 CREATE OR REPLACE FUNCTION nm_forbid_mutation() RETURNS trigger AS $f$
 BEGIN

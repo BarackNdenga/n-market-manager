@@ -39,7 +39,7 @@ const salesSums = async (tx: Tx, tenantId: string, from: string, to: string) => 
 };
 
 export async function overview(ctx: Ctx) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const profile = await primaryProfile(tx, ctx.tenantId);
     const asOf = today();
     const year = asOf.slice(0, 4);
@@ -124,7 +124,7 @@ export const profileSchema = z.object({
   vatThreshold: z.number().positive().nullable().optional(),
 }).refine((p) => p.commercialCurrencies.includes("USD") || p.commercialCurrencies.includes("CDF"));
 export async function updateProfile(ctx: Ctx, input: z.infer<typeof profileSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const before = await requirePrimaryAdmin(tx, ctx);
     const patch = {
       ...input,
@@ -157,7 +157,7 @@ export const ruleSchema = z.object({
 }).refine((r) => !r.effectiveTo || r.effectiveTo >= r.effectiveFrom, { message: "La fin d'application doit être égale ou postérieure au début." })
   .refine((r) => !r.publicationDate || r.publicationDate <= r.effectiveFrom, { message: "La publication doit précéder la date d'entrée en vigueur." });
 export async function addRuleVersion(ctx: Ctx, input: z.infer<typeof ruleSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     await requirePrimaryAdmin(tx, ctx);
     await tx.execute(sql`select id from tax_profiles where tenant_id = ${ctx.tenantId} for update`);
     const existing = await tx.select({ version: taxRuleVersions.version }).from(taxRuleVersions)
@@ -181,7 +181,7 @@ export const obligationSchema = z.object({
   indicativeAmount: z.number().min(0).default(0), ruleVersionId: z.string().uuid().nullable().optional(), notes: z.string().trim().max(2000).nullable().optional(),
 }).refine((o) => o.periodTo >= o.periodFrom, { message: "La période de fin doit être égale ou postérieure à la période de début." });
 export async function createObligation(ctx: Ctx, input: z.infer<typeof obligationSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     await requirePrimaryAdmin(tx, ctx);
     if (input.ruleVersionId) {
       const [rule] = await tx.select({ id: taxRuleVersions.id }).from(taxRuleVersions)
@@ -200,7 +200,7 @@ export async function createObligation(ctx: Ctx, input: z.infer<typeof obligatio
 
 export const declareSchema = z.object({ amount: z.number().min(0), reference: z.string().trim().max(200).nullable().optional(), notes: z.string().trim().max(2000).nullable().optional() });
 export async function declareObligation(ctx: Ctx, obligationId: string, input: z.infer<typeof declareSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     await requirePrimaryAdmin(tx, ctx);
     const [current] = await tx.select().from(taxObligations).where(and(eq(taxObligations.id, obligationId), eq(taxObligations.tenantId, ctx.tenantId))).for("update");
     if (!current) throw notFound("Obligation fiscale introuvable.");
@@ -219,7 +219,7 @@ export const paymentSchema = z.object({
   evidenceReference: z.string().trim().max(500).nullable().optional(),
 });
 export async function recordTaxPayment(ctx: Ctx, obligationId: string, input: z.infer<typeof paymentSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     await requirePrimaryAdmin(tx, ctx);
     const [obligation] = await tx.select().from(taxObligations)
       .where(and(eq(taxObligations.id, obligationId), eq(taxObligations.tenantId, ctx.tenantId))).for("update");
@@ -245,7 +245,7 @@ export async function recordTaxPayment(ctx: Ctx, obligationId: string, input: z.
 }
 
 export async function obligationPayments(ctx: Ctx, obligationId: string) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [obligation] = await tx.select({ id: taxObligations.id }).from(taxObligations)
       .where(and(eq(taxObligations.id, obligationId), eq(taxObligations.tenantId, ctx.tenantId)));
     if (!obligation) throw notFound("Obligation fiscale introuvable.");

@@ -12,8 +12,8 @@ export const uid = () => Math.random().toString(36).slice(2, 8);
 export async function newTenant(label = "Test") {
   const id = uid();
   const r = await createTenant({ name: `${label} ${id}`, country: "CD", fxRate: 2800, adminName: `Admin ${id}`, adminEmail: `admin-${id}@test.local`, adminPassword: PASSWORD });
-  const ctx: Ctx = { tenantId: r.tenant.id, userId: r.admin.id, userName: `Admin ${id}`, role: "company_admin", permissions: ALL_PERMISSIONS };
-  return { tenantId: r.tenant.id, ctx, email: r.admin.email };
+  const ctx: Ctx = { tenantId: r.tenant.id, workspaceId: r.workspaceId, userId: r.admin.id, userName: `Admin ${id}`, role: "company_admin", permissions: ALL_PERMISSIONS };
+  return { tenantId: r.tenant.id, workspaceId: r.workspaceId, ctx, email: r.admin.email };
 }
 
 export async function purgeTenant(tenantId: string) {

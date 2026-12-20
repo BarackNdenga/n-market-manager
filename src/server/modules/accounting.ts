@@ -93,7 +93,7 @@ const manualSchema = z.object({
 export const manualEntrySchema = manualSchema;
 
 export async function createManualEntry(ctx: Ctx, input: z.infer<typeof manualSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     for (const l of input.lines) if (l.debit > 0 && l.credit > 0) throw badRequest("Une ligne ne peut pas être à la fois au débit et au crédit.");
     const e = await postEntry(tx, ctx, { journal: input.journal, date: input.date, label: input.label, sourceType: "manual", lines: input.lines });
     if (!e) throw badRequest("Écriture vide.");
@@ -103,7 +103,7 @@ export async function createManualEntry(ctx: Ctx, input: z.infer<typeof manualSc
 }
 
 export async function listEntries(ctx: Ctx, q: { from?: string; to?: string; journal?: string }) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select e.id, e.number, e.journal_code, e.entry_date, e.label, e.source_type, e.reverses_id,
         coalesce(json_agg(json_build_object('account', l.account_code, 'debit', l.debit, 'credit', l.credit) order by l.debit desc), '[]') as lines,
@@ -119,7 +119,7 @@ export async function listEntries(ctx: Ctx, q: { from?: string; to?: string; jou
 }
 
 export async function chart(ctx: Ctx) {
-  return withTenant(ctx.tenantId, (tx) => tx.select().from(glAccounts).where(eq(glAccounts.tenantId, ctx.tenantId)).orderBy(asc(glAccounts.code)));
+  return withTenant(ctx.tenantId, ctx.workspaceId, (tx) => tx.select().from(glAccounts).where(eq(glAccounts.tenantId, ctx.tenantId)).orderBy(asc(glAccounts.code)));
 }
 export const glAccountSchema = z.object({
   code: z.string().regex(/^[1-9]\d{1,7}$/, "Code numérique (2 à 8 chiffres)"), label: z.string().min(2),
@@ -127,7 +127,7 @@ export const glAccountSchema = z.object({
 export async function addGlAccount(ctx: Ctx, i: z.infer<typeof glAccountSchema>) {
   const cls = Number(i.code[0]);
   const type = cls === 6 ? "expense" : cls === 7 ? "income" : cls === 1 ? "equity" : "asset";
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const ex = await tx.select().from(glAccounts).where(and(eq(glAccounts.tenantId, ctx.tenantId), eq(glAccounts.code, i.code)));
     if (ex.length) throw new AppError("Ce compte existe déjà.", 409, "CONFLICT");
     const [a] = await tx.insert(glAccounts).values({ tenantId: ctx.tenantId, code: i.code, label: i.label, accountClass: cls, type }).returning();
@@ -153,7 +153,7 @@ async function balances(tx: Tx, tenantId: string, from: string | null, to: strin
 export const DISCLAIMER = "Document provisoire généré par N-MARKET MANAGER. Non officiellement conforme au SYSCOHADA tant qu'il n'a pas été validé par un professionnel comptable agréé.";
 
 export async function trialBalance(ctx: Ctx, from: string | null, to: string | null) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const rows = await balances(tx, ctx.tenantId, from, to);
     const totalDebit = round2(rows.reduce((s, r) => s + r.debit, 0));
     const totalCredit = round2(rows.reduce((s, r) => s + r.credit, 0));
@@ -162,7 +162,7 @@ export async function trialBalance(ctx: Ctx, from: string | null, to: string | n
 }
 
 export async function ledger(ctx: Ctx, code: string, from: string | null, to: string | null) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const opening = from ? (await balances(tx, ctx.tenantId, null, new Date(new Date(from).getTime() - 86400000).toISOString().slice(0, 10)))
       .find((b) => b.code === code)?.balance ?? 0 : 0;
     const r = await tx.execute(sql`
@@ -180,7 +180,7 @@ export async function ledger(ctx: Ctx, code: string, from: string | null, to: st
 }
 
 export async function incomeStatement(ctx: Ctx, from: string | null, to: string | null) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const rows = await balances(tx, ctx.tenantId, from, to);
     const charges = rows.filter((r) => r.code.startsWith("6")).map((r) => ({ ...r, amount: r.balance }));
     const produits = rows.filter((r) => r.code.startsWith("7")).map((r) => ({ ...r, amount: round2(-r.balance) }));
@@ -191,7 +191,7 @@ export async function incomeStatement(ctx: Ctx, from: string | null, to: string 
 }
 
 export async function balanceSheet(ctx: Ctx, to: string | null) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const rows = await balances(tx, ctx.tenantId, null, to);
     const bs = rows.filter((r) => /^[1-5]/.test(r.code));
     const assets = bs.filter((r) => r.balance > 0).map((r) => ({ code: r.code, label: r.label, amount: r.balance }));
@@ -204,7 +204,7 @@ export async function balanceSheet(ctx: Ctx, to: string | null) {
 }
 
 export async function treasuryTable(ctx: Ctx, from: string, to: string) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const before = await balances(tx, ctx.tenantId, null, new Date(new Date(from).getTime() - 86400000).toISOString().slice(0, 10));
     const during = await balances(tx, ctx.tenantId, from, to);
     const codes = [...new Set([...before, ...during].map((r) => r.code).filter((c) => c.startsWith("5")))].sort();
@@ -222,13 +222,13 @@ export const attestationSchema = z.object({
   accountantName: z.string().min(3), licenseNumber: z.string().optional(), notes: z.string().optional(),
 });
 export async function addAttestation(ctx: Ctx, i: z.infer<typeof attestationSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [a] = await tx.insert(accountingAttestations).values({ tenantId: ctx.tenantId, ...i, licenseNumber: i.licenseNumber ?? null, notes: i.notes ?? null }).returning();
     await audit(tx, ctx, "create", "accounting_attestation", a.id, i);
     return a;
   });
 }
 export async function listAttestations(ctx: Ctx) {
-  return withTenant(ctx.tenantId, (tx) => tx.select().from(accountingAttestations).where(eq(accountingAttestations.tenantId, ctx.tenantId)).orderBy(desc(accountingAttestations.createdAt)));
+  return withTenant(ctx.tenantId, ctx.workspaceId, (tx) => tx.select().from(accountingAttestations).where(eq(accountingAttestations.tenantId, ctx.tenantId)).orderBy(desc(accountingAttestations.createdAt)));
 }
 export { journals };

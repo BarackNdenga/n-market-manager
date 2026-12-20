@@ -1,4 +1,4 @@
-/** Accès transactionnel isolé par entreprise (RLS PostgreSQL + tenant_id applicatif). */
+/** Accès transactionnel isolé par entreprise et espace administrateur (RLS PostgreSQL). */
 import { sql } from "drizzle-orm";
 import { db, pool } from "@/db";
 import { applyHardening } from "@/db/hardening";
@@ -20,12 +20,14 @@ export function ensureHardening(): Promise<boolean> {
   return g.__nmHardening;
 }
 
-/** Exécute `fn` dans une transaction PostgreSQL liée à un tenant (rôle non-superuser + RLS). */
-export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
+/** Exécute `fn` dans un tenant et un espace admin (rôle non-superuser + RLS obligatoire). */
+export async function withTenant<T>(tenantId: string, workspaceId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
   const rls = await ensureHardening();
+  if (!rls) throw new Error("Sécurité base de données indisponible : opération refusée (RLS non activé).");
   return db.transaction(async (tx) => {
-    if (rls) await tx.execute(sql`SET LOCAL ROLE nmarket_app`);
+    await tx.execute(sql`SET LOCAL ROLE nmarket_app`);
     await tx.execute(sql`select set_config('app.tenant_id', ${tenantId}, true)`);
+    await tx.execute(sql`select set_config('app.workspace_id', ${workspaceId}, true)`);
     return fn(tx);
   });
 }

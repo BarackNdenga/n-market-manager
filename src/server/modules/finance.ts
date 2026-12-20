@@ -109,7 +109,7 @@ export async function cancelPaymentRecord(tx: Tx, ctx: Ctx, paymentId: string) {
 
 // ───────────── Comptes ─────────────
 export async function listAccounts(ctx: Ctx) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const fxEur = await fxFor(tx, ctx.tenantId, "CDF");
     const r = await tx.execute(sql`
       select a.id, a.name, a.type, a.currency, a.opening_balance, a.active,
@@ -126,7 +126,7 @@ export const accountSchema = z.object({
   name: z.string().min(2), type: z.enum(["cash", "bank", "mobile_money"]), currency: z.enum(CURRENCIES), openingBalance: z.number().min(0).default(0),
 });
 export async function createAccount(ctx: Ctx, i: z.infer<typeof accountSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [a] = await tx.insert(accounts).values({ tenantId: ctx.tenantId, name: i.name, type: i.type, currency: i.currency, openingBalance: String(i.openingBalance) }).returning();
     await audit(tx, ctx, "create", "account", a.id, i);
     return a;
@@ -134,7 +134,7 @@ export async function createAccount(ctx: Ctx, i: z.infer<typeof accountSchema>) 
 }
 export const accountUpdateSchema = z.object({ name: z.string().min(2).optional(), active: z.boolean().optional() });
 export async function updateAccount(ctx: Ctx, id: string, i: z.infer<typeof accountUpdateSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [a] = await tx.update(accounts).set(i).where(and(eq(accounts.id, id), eq(accounts.tenantId, ctx.tenantId))).returning();
     if (!a) throw notFound();
     await audit(tx, ctx, "update", "account", id, i);
@@ -143,7 +143,7 @@ export async function updateAccount(ctx: Ctx, id: string, i: z.infer<typeof acco
 }
 
 export async function listTransactions(ctx: Ctx, q: { accountId?: string; from?: string; to?: string; kind?: string }) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select t.id, t.reference, t.tx_date, t.kind, t.amount, t.currency, t.category, t.description, t.reverses_id, a.name as account_name
       from fin_transactions t join accounts a on a.id = t.account_id
@@ -164,8 +164,8 @@ export const expenseSchema = z.object({
   productionRelated: z.boolean().default(false), productionId: z.string().uuid().optional(), idempotencyKey: z.string().optional(),
 });
 export async function createExpense(ctx: Ctx, i: z.infer<typeof expenseSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
-    const idem = await claimIdempotency(tx, ctx.tenantId, "expense", i.idempotencyKey);
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "expense", i.idempotencyKey);
     if (idem.replay) return (await tx.select().from(expenses).where(eq(expenses.id, idem.resultId ?? "")))[0] ?? { replay: true };
     const date = i.date ?? today();
     const reference = await nextNumber(tx, ctx.tenantId, "expense", "DEP");
@@ -181,13 +181,13 @@ export async function createExpense(ctx: Ctx, i: z.infer<typeof expenseSchema>) 
       lines: [{ account: expenseAccount(i.category), debit: f.usd }, { account: treasuryAccount(acc.type), credit: f.usd }],
     });
     await audit(tx, ctx, "create", "expense", e.id, { reference, amount: i.amount });
-    await setIdempotencyResult(tx, ctx.tenantId, "expense", i.idempotencyKey, e.id);
+    await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "expense", i.idempotencyKey, e.id);
     return e;
   });
 }
 export const cancelSchema = z.object({ reason: z.string().min(5, "Un motif justifié est obligatoire") });
 export async function cancelExpense(ctx: Ctx, id: string, reason: string) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [e] = await tx.select().from(expenses).where(and(eq(expenses.id, id), eq(expenses.tenantId, ctx.tenantId))).for("update");
     if (!e) throw notFound();
     if (e.status === "cancelled") throw new AppError("Dépense déjà annulée.", 409, "CONFLICT");
@@ -199,7 +199,7 @@ export async function cancelExpense(ctx: Ctx, id: string, reason: string) {
   });
 }
 export async function listExpenses(ctx: Ctx, q: { from?: string; to?: string; category?: string }) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select e.*, a.name as account_name from expenses e join accounts a on a.id = e.account_id
       where e.tenant_id = ${ctx.tenantId}
@@ -213,7 +213,7 @@ export async function listExpenses(ctx: Ctx, q: { from?: string; to?: string; ca
 
 export const incomeSchema = z.object({ date: dateStr.optional(), description: z.string().min(2), amount: z.number().positive(), accountId: z.string().uuid(), category: z.string().default("Autre recette") });
 export async function createIncome(ctx: Ctx, i: z.infer<typeof incomeSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const date = i.date ?? today();
     const f = await recordFinTx(tx, ctx, { accountId: i.accountId, date, kind: "income", amount: i.amount, category: i.category, description: i.description, reference: await nextNumber(tx, ctx.tenantId, "income", "REV") });
     await postEntry(tx, ctx, {
@@ -228,7 +228,7 @@ export async function createIncome(ctx: Ctx, i: z.infer<typeof incomeSchema>) {
 export const transferSchema = z.object({ date: dateStr.optional(), fromAccountId: z.string().uuid(), toAccountId: z.string().uuid(), amount: z.number().positive(), description: z.string().optional() });
 export async function createTransfer(ctx: Ctx, i: z.infer<typeof transferSchema>) {
   if (i.fromAccountId === i.toAccountId) throw badRequest("Les comptes source et destination doivent être différents.");
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const from = await getAccount(tx, ctx.tenantId, i.fromAccountId);
     const to = await getAccount(tx, ctx.tenantId, i.toAccountId);
     if (from.currency !== to.currency) throw badRequest("Un transfert interne exige deux comptes de même devise (utilisez un change séparé).");
@@ -249,7 +249,7 @@ export async function createTransfer(ctx: Ctx, i: z.infer<typeof transferSchema>
 
 export const closureSchema = z.object({ accountId: z.string().uuid(), date: dateStr.optional(), countedBalance: z.number(), notes: z.string().optional() });
 export async function closeDay(ctx: Ctx, i: z.infer<typeof closureSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const date = i.date ?? today();
     const acc = await getAccount(tx, ctx.tenantId, i.accountId);
     const later = await tx.select().from(cashClosures).where(and(eq(cashClosures.accountId, acc.id), sql`${cashClosures.closureDate} >= ${date}::date`));
@@ -266,14 +266,14 @@ export async function closeDay(ctx: Ctx, i: z.infer<typeof closureSchema>) {
   });
 }
 export async function listClosures(ctx: Ctx) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`select c.*, a.name as account_name, a.currency from cash_closures c join accounts a on a.id = c.account_id where c.tenant_id = ${ctx.tenantId} order by c.closure_date desc limit 100`);
     return r.rows;
   });
 }
 
 export async function receivables(ctx: Ctx) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select c.id, c.name, c.phone, s.currency, sum(s.balance) as balance, sum(s.balance / s.fx_rate) as balance_usd, count(*)::int as invoices, min(s.sale_date) as oldest
       from sales s join customers c on c.id = s.customer_id
@@ -283,7 +283,7 @@ export async function receivables(ctx: Ctx) {
   });
 }
 export async function payables(ctx: Ctx) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select i.id, i.number, i.invoice_date, i.due_date, i.currency, i.total, i.paid, (i.total - i.paid) as balance, i.status, s.name as supplier_name,
         ((i.total - i.paid) / i.fx_rate) as balance_usd
@@ -293,7 +293,7 @@ export async function payables(ctx: Ctx) {
   });
 }
 export async function listPayments(ctx: Ctx, q: { customerId?: string; supplierId?: string; limit?: number }) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select p.id, p.reference, p.direction, p.party_type, p.amount, p.currency, p.method, p.payment_date, p.status, p.sale_id, p.supplier_invoice_id, a.name as account_name,
         coalesce(c.name, s.name) as party_name

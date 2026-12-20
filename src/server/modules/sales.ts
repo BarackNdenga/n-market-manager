@@ -27,8 +27,8 @@ async function customerBalanceUsd(tx: Tx, tenantId: string, customerId: string) 
 }
 
 export async function createSale(ctx: Ctx, i: z.infer<typeof saleSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
-    const idem = await claimIdempotency(tx, ctx.tenantId, "sale.create", i.idempotencyKey);
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "sale.create", i.idempotencyKey);
     if (idem.replay) return { replay: true, id: idem.resultId };
     if (i.customerId) {
       const [c] = await tx.select().from(customers).where(and(eq(customers.id, i.customerId), eq(customers.tenantId, ctx.tenantId)));
@@ -68,7 +68,7 @@ export async function createSale(ctx: Ctx, i: z.infer<typeof saleSchema>) {
       result = { id: s.id, number, invoiceNumber: f.invoiceNumber, status: "validated" };
     }
     await audit(tx, ctx, "create", "sale", s.id, { number, total, mode: i.mode });
-    await setIdempotencyResult(tx, ctx.tenantId, "sale.create", i.idempotencyKey, s.id);
+    await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "sale.create", i.idempotencyKey, s.id);
     return result;
   });
 }
@@ -149,27 +149,27 @@ async function applyPayment(tx: Tx, ctx: Ctx, saleId: string, p: { accountId: st
 
 export const validateOrderSchema = z.object({ payment: paymentInput.optional(), idempotencyKey: z.string().optional() });
 export async function validateOrder(ctx: Ctx, saleId: string, i: z.infer<typeof validateOrderSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
-    const idem = await claimIdempotency(tx, ctx.tenantId, "sale.validate", i.idempotencyKey);
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "sale.validate", i.idempotencyKey);
     if (idem.replay) return { replay: true };
     const f = await finalizeSale(tx, ctx, saleId, i.payment);
     await audit(tx, ctx, "validate", "sale", saleId, f);
-    await setIdempotencyResult(tx, ctx.tenantId, "sale.validate", i.idempotencyKey, saleId);
+    await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "sale.validate", i.idempotencyKey, saleId);
     return f;
   });
 }
 
 export const paySaleSchema = z.object({ accountId: z.string().uuid(), amount: z.number().positive(), method: z.string().optional(), date: dateStr.optional(), idempotencyKey: z.string().optional() });
 export async function paySale(ctx: Ctx, saleId: string, i: z.infer<typeof paySaleSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
-    const idem = await claimIdempotency(tx, ctx.tenantId, "sale.pay", i.idempotencyKey);
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "sale.pay", i.idempotencyKey);
     if (idem.replay) return { replay: true };
     const [s] = await tx.select().from(sales).where(and(eq(sales.id, saleId), eq(sales.tenantId, ctx.tenantId))).for("update");
     if (!s) throw notFound("Vente introuvable");
     if (s.status !== "validated") throw conflict("Seule une vente validée peut être payée.");
     const p = await applyPayment(tx, ctx, saleId, i);
     await audit(tx, ctx, "pay", "sale", saleId, { amount: i.amount, ref: p.reference });
-    await setIdempotencyResult(tx, ctx.tenantId, "sale.pay", i.idempotencyKey, p.id);
+    await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "sale.pay", i.idempotencyKey, p.id);
     return p;
   });
 }
@@ -177,8 +177,8 @@ export async function paySale(ctx: Ctx, saleId: string, i: z.infer<typeof paySal
 /** Règlement d'un client : alloué aux factures ouvertes les plus anciennes (même devise que le compte). */
 export const payCustomerSchema = paySaleSchema;
 export async function payCustomer(ctx: Ctx, customerId: string, i: z.infer<typeof paySaleSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
-    const idem = await claimIdempotency(tx, ctx.tenantId, "customer.pay", i.idempotencyKey);
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "customer.pay", i.idempotencyKey);
     if (idem.replay) return { replay: true };
     const acc = await getAccount(tx, ctx.tenantId, i.accountId);
     const open = await tx.select().from(sales).where(and(eq(sales.tenantId, ctx.tenantId), eq(sales.customerId, customerId), eq(sales.status, "validated"), eq(sales.currency, acc.currency), sql`${sales.balance} > 0`))
@@ -195,14 +195,14 @@ export async function payCustomer(ctx: Ctx, customerId: string, i: z.infer<typeo
       left = round2(left - part);
     }
     await audit(tx, ctx, "pay", "customer", customerId, { amount: i.amount, receipts });
-    await setIdempotencyResult(tx, ctx.tenantId, "customer.pay", i.idempotencyKey, receipts[0] ?? "");
+    await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "customer.pay", i.idempotencyKey, receipts[0] ?? "");
     return { receipts };
   });
 }
 
 export const cancelSaleSchema = z.object({ reason: z.string().trim().min(5, "Un motif justifié est obligatoire") });
 export async function cancelSale(ctx: Ctx, saleId: string, reason: string) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [s] = await tx.select().from(sales).where(and(eq(sales.id, saleId), eq(sales.tenantId, ctx.tenantId))).for("update");
     if (!s) throw notFound("Vente introuvable");
     if (s.status === "cancelled") throw conflict("Vente déjà annulée.");
@@ -232,8 +232,8 @@ export const returnSchema = z.object({
   refundAccountId: z.string().uuid().optional(), idempotencyKey: z.string().optional(),
 });
 export async function createReturn(ctx: Ctx, saleId: string, i: z.infer<typeof returnSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
-    const idem = await claimIdempotency(tx, ctx.tenantId, "sale.return", i.idempotencyKey);
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "sale.return", i.idempotencyKey);
     if (idem.replay) return { replay: true };
     const [s] = await tx.select().from(sales).where(and(eq(sales.id, saleId), eq(sales.tenantId, ctx.tenantId))).for("update");
     if (!s) throw notFound("Vente introuvable");
@@ -299,13 +299,13 @@ export async function createReturn(ctx: Ctx, saleId: string, i: z.infer<typeof r
       await postEntry(tx, ctx, { journal: "VT", date, label: `Remise en stock ${number}`, sourceType: "sale_return", sourceId: ret.id, lines: [...credits, { account: "736", credit: round2(credits.reduce((t, c) => t + c.debit, 0)) }] });
     }
     await audit(tx, ctx, "return", "sale", saleId, { number, returnValue, refund });
-    await setIdempotencyResult(tx, ctx.tenantId, "sale.return", i.idempotencyKey, ret.id);
+    await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "sale.return", i.idempotencyKey, ret.id);
     return { id: ret.id, number, returnValue, appliedToBalance: applied, refund };
   });
 }
 
 export async function listSales(ctx: Ctx, q: { status?: string; customerId?: string; posId?: string; from?: string; to?: string; search?: string }) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select s.id, s.number, s.invoice_number, s.status, s.sale_date, s.currency, s.total, s.paid, s.returned_total, s.balance, s.seller_name, c.name as customer_name, pos.name as pos_name
       from sales s left join customers c on c.id = s.customer_id left join points_of_sale pos on pos.id = s.pos_id
@@ -322,7 +322,7 @@ export async function listSales(ctx: Ctx, q: { status?: string; customerId?: str
 }
 
 export async function getSale(ctx: Ctx, id: string) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [s] = await tx.select().from(sales).where(and(eq(sales.id, id), eq(sales.tenantId, ctx.tenantId)));
     if (!s) throw notFound("Vente introuvable");
     const items = await tx.execute(sql`

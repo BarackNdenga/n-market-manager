@@ -44,6 +44,7 @@ const tid = () => uuid("tenant_id").notNull().references(() => tenants.id, { onD
 export const users = pgTable("users", {
   id: pk(),
   tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  workspaceId: uuid("workspace_id"),
   email: text("email").notNull().unique(),
   name: text("name").notNull(),
   passwordHash: text("password_hash").notNull(),
@@ -55,10 +56,18 @@ export const users = pgTable("users", {
   createdAt: created(),
 });
 
+export const adminWorkspaces = pgTable("admin_workspaces", {
+  id: pk(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  ownerAdminId: uuid("owner_admin_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  createdAt: created(),
+}, (t) => [uniqueIndex("admin_workspace_owner_unique").on(t.ownerAdminId)]);
+
 export const sessions = pgTable("sessions", {
   id: text("id").primaryKey(), // sha256 du jeton
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   tenantId: uuid("tenant_id"),
+  workspaceId: uuid("workspace_id"),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   ip: text("ip"),
   userAgent: text("user_agent"),
@@ -68,8 +77,10 @@ export const sessions = pgTable("sessions", {
 export const adminInvitations = pgTable("admin_invitations", {
   id: pk(),
   tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   email: text("email").notNull(),
   name: text("name").notNull(),
+  invitedRole: text("invited_role").notNull().default("company_admin"),
   tokenHash: text("token_hash").notNull().unique(),
   invitedBy: uuid("invited_by").notNull().references(() => users.id),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
@@ -79,13 +90,15 @@ export const adminInvitations = pgTable("admin_invitations", {
 
 export const rolePermissions = pgTable("role_permissions", {
   tenantId: tid(),
+  workspaceId: uuid("workspace_id").notNull(),
   role: text("role").notNull(),
   permissions: jsonb("permissions").$type<string[]>().notNull(),
-}, (t) => [primaryKey({ columns: [t.tenantId, t.role] })]);
+}, (t) => [primaryKey({ columns: [t.tenantId, t.workspaceId, t.role] })]);
 
 export const auditLogs = pgTable("audit_logs", {
   id: pk(),
   tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   userId: uuid("user_id"),
   userName: text("user_name"),
   action: text("action").notNull(),
@@ -104,15 +117,17 @@ export const sequences = pgTable("sequences", {
 
 export const idempotencyKeys = pgTable("idempotency_keys", {
   tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   scope: text("scope").notNull(),
   key: text("key").notNull(),
   resultId: text("result_id"),
   createdAt: created(),
-}, (t) => [primaryKey({ columns: [t.tenantId, t.scope, t.key] })]);
+}, (t) => [uniqueIndex("idem_workspace_uniq").on(t.tenantId, t.workspaceId, t.scope, t.key)]);
 
 export const notifications = pgTable("notifications", {
   id: pk(),
   tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   dedupeKey: text("dedupe_key").notNull(),
   type: text("type").notNull(),
   severity: text("severity").notNull().default("info"),
@@ -121,11 +136,12 @@ export const notifications = pgTable("notifications", {
   link: text("link"),
   read: boolean("read").notNull().default(false),
   createdAt: created(),
-}, (t) => [uniqueIndex("notif_dedupe").on(t.tenantId, t.dedupeKey)]);
+}, (t) => [uniqueIndex("notif_dedupe").on(t.tenantId, t.workspaceId, t.dedupeKey)]);
 
 // ───────────────────────── Référentiels ─────────────────────────
 export const pointsOfSale = pgTable("points_of_sale", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   name: text("name").notNull(),
   address: text("address"),
   managerName: text("manager_name"),
@@ -137,6 +153,7 @@ export const pointsOfSale = pgTable("points_of_sale", {
 
 export const locations = pgTable("locations", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   name: text("name").notNull(),
   type: text("type").notNull(), // warehouse | pos
   posId: uuid("pos_id").references(() => pointsOfSale.id),
@@ -145,6 +162,7 @@ export const locations = pgTable("locations", {
 
 export const products = pgTable("products", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   name: text("name").notNull(),
   sku: text("sku").notNull(),
   category: text("category"),
@@ -165,10 +183,11 @@ export const products = pgTable("products", {
   targetMarginPct: numeric("target_margin_pct", { precision: 6, scale: 2 }),
   active: boolean("active").notNull().default(true),
   createdAt: created(),
-}, (t) => [uniqueIndex("products_sku").on(t.tenantId, t.sku)]);
+}, (t) => [uniqueIndex("products_sku").on(t.tenantId, t.workspaceId, t.sku)]);
 
 export const customers = pgTable("customers", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   code: text("code").notNull(),
   name: text("name").notNull(),
   type: text("type").notNull().default("individual"),
@@ -177,10 +196,11 @@ export const customers = pgTable("customers", {
   notes: text("notes"),
   active: boolean("active").notNull().default(true),
   createdAt: created(),
-}, (t) => [uniqueIndex("customers_code").on(t.tenantId, t.code)]);
+}, (t) => [uniqueIndex("customers_code").on(t.tenantId, t.workspaceId, t.code)]);
 
 export const suppliers = pgTable("suppliers", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   code: text("code").notNull(),
   name: text("name").notNull(),
   contact: text("contact"), phone: text("phone"), email: text("email"), address: text("address"),
@@ -188,11 +208,12 @@ export const suppliers = pgTable("suppliers", {
   notes: text("notes"),
   active: boolean("active").notNull().default(true),
   createdAt: created(),
-}, (t) => [uniqueIndex("suppliers_code").on(t.tenantId, t.code)]);
+}, (t) => [uniqueIndex("suppliers_code").on(t.tenantId, t.workspaceId, t.code)]);
 
 // ───────────────────────── Stocks ─────────────────────────
 export const lots = pgTable("lots", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   lotNumber: text("lot_number").notNull(),
   productId: uuid("product_id").notNull().references(() => products.id),
   kind: text("kind").notNull(), // supplier | production | adjustment
@@ -207,10 +228,11 @@ export const lots = pgTable("lots", {
   unitCost: cost4("unit_cost"),
   notes: text("notes"),
   createdAt: created(),
-}, (t) => [uniqueIndex("lots_number").on(t.tenantId, t.lotNumber), index("lots_product").on(t.tenantId, t.productId)]);
+}, (t) => [uniqueIndex("lots_number").on(t.tenantId, t.workspaceId, t.lotNumber), index("lots_product").on(t.tenantId, t.productId)]);
 
 export const stockMovements = pgTable("stock_movements", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   reference: text("reference").notNull(),
   productId: uuid("product_id").notNull().references(() => products.id),
   lotId: uuid("lot_id").notNull().references(() => lots.id),
@@ -233,6 +255,7 @@ export const stockMovements = pgTable("stock_movements", {
 
 export const inventories = pgTable("inventories", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   number: text("number").notNull(),
   locationId: uuid("location_id").notNull().references(() => locations.id),
   inventoryDate: date("inventory_date", { mode: "string" }).notNull(),
@@ -242,6 +265,7 @@ export const inventories = pgTable("inventories", {
 });
 export const inventoryItems = pgTable("inventory_items", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   inventoryId: uuid("inventory_id").notNull().references(() => inventories.id),
   productId: uuid("product_id").notNull().references(() => products.id),
   lotId: uuid("lot_id").notNull().references(() => lots.id),
@@ -251,6 +275,7 @@ export const inventoryItems = pgTable("inventory_items", {
 // ───────────────────────── Achats ─────────────────────────
 export const purchaseOrders = pgTable("purchase_orders", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   number: text("number").notNull(),
   supplierId: uuid("supplier_id").notNull().references(() => suppliers.id),
   orderDate: date("order_date", { mode: "string" }).notNull(),
@@ -262,9 +287,10 @@ export const purchaseOrders = pgTable("purchase_orders", {
   notes: text("notes"),
   createdBy: uuid("created_by"),
   createdAt: created(),
-}, (t) => [uniqueIndex("po_number").on(t.tenantId, t.number)]);
+}, (t) => [uniqueIndex("po_number").on(t.tenantId, t.workspaceId, t.number)]);
 export const purchaseOrderItems = pgTable("purchase_order_items", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   orderId: uuid("order_id").notNull().references(() => purchaseOrders.id),
   productId: uuid("product_id").notNull().references(() => products.id),
   qty: qty("qty"),
@@ -273,6 +299,7 @@ export const purchaseOrderItems = pgTable("purchase_order_items", {
 });
 export const purchaseReceipts = pgTable("purchase_receipts", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   number: text("number").notNull(),
   orderId: uuid("order_id").notNull().references(() => purchaseOrders.id),
   supplierId: uuid("supplier_id").notNull().references(() => suppliers.id),
@@ -282,9 +309,10 @@ export const purchaseReceipts = pgTable("purchase_receipts", {
   notes: text("notes"),
   createdBy: uuid("created_by"),
   createdAt: created(),
-}, (t) => [uniqueIndex("pr_number").on(t.tenantId, t.number)]);
+}, (t) => [uniqueIndex("pr_number").on(t.tenantId, t.workspaceId, t.number)]);
 export const purchaseReceiptItems = pgTable("purchase_receipt_items", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   receiptId: uuid("receipt_id").notNull().references(() => purchaseReceipts.id),
   orderItemId: uuid("order_item_id").notNull().references(() => purchaseOrderItems.id),
   productId: uuid("product_id").notNull().references(() => products.id),
@@ -294,6 +322,7 @@ export const purchaseReceiptItems = pgTable("purchase_receipt_items", {
 });
 export const supplierInvoices = pgTable("supplier_invoices", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   number: text("number").notNull(),
   supplierId: uuid("supplier_id").notNull().references(() => suppliers.id),
   orderId: uuid("order_id").references(() => purchaseOrders.id),
@@ -307,9 +336,10 @@ export const supplierInvoices = pgTable("supplier_invoices", {
   paid: money("paid"),
   status: text("status").notNull().default("unpaid"), // unpaid | partial | paid
   createdAt: created(),
-}, (t) => [uniqueIndex("si_number").on(t.tenantId, t.number)]);
+}, (t) => [uniqueIndex("si_number").on(t.tenantId, t.workspaceId, t.number)]);
 export const supplierPriceHistory = pgTable("supplier_price_history", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   supplierId: uuid("supplier_id").notNull().references(() => suppliers.id),
   productId: uuid("product_id").notNull().references(() => products.id),
   price: cost4("price"),
@@ -322,6 +352,7 @@ export const supplierPriceHistory = pgTable("supplier_price_history", {
 // ───────────────────────── Finances ─────────────────────────
 export const accounts = pgTable("accounts", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   name: text("name").notNull(),
   type: text("type").notNull(), // cash | bank | mobile_money
   currency: text("currency").notNull().default("USD"),
@@ -331,6 +362,7 @@ export const accounts = pgTable("accounts", {
 });
 export const finTransactions = pgTable("fin_transactions", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   reference: text("reference").notNull(),
   accountId: uuid("account_id").notNull().references(() => accounts.id),
   txDate: date("tx_date", { mode: "string" }).notNull(),
@@ -346,9 +378,10 @@ export const finTransactions = pgTable("fin_transactions", {
   reversesId: uuid("reverses_id"),
   createdBy: uuid("created_by"),
   createdAt: created(),
-}, (t) => [uniqueIndex("fintx_ref").on(t.tenantId, t.reference), index("fintx_acc").on(t.tenantId, t.accountId, t.txDate)]);
+}, (t) => [uniqueIndex("fintx_ref").on(t.tenantId, t.workspaceId, t.reference), index("fintx_acc").on(t.tenantId, t.accountId, t.txDate)]);
 export const cashClosures = pgTable("cash_closures", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   accountId: uuid("account_id").notNull().references(() => accounts.id),
   closureDate: date("closure_date", { mode: "string" }).notNull(),
   expectedBalance: money("expected_balance"),
@@ -360,6 +393,7 @@ export const cashClosures = pgTable("cash_closures", {
 }, (t) => [uniqueIndex("closure_unique").on(t.accountId, t.closureDate)]);
 export const expenses = pgTable("expenses", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   reference: text("reference").notNull(),
   expenseDate: date("expense_date", { mode: "string" }).notNull(),
   category: text("category").notNull(),
@@ -375,10 +409,11 @@ export const expenses = pgTable("expenses", {
   cancelReason: text("cancel_reason"),
   createdBy: uuid("created_by"),
   createdAt: created(),
-}, (t) => [uniqueIndex("exp_ref").on(t.tenantId, t.reference)]);
+}, (t) => [uniqueIndex("exp_ref").on(t.tenantId, t.workspaceId, t.reference)]);
 
 export const payments = pgTable("payments", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   reference: text("reference").notNull(),
   direction: text("direction").notNull(), // in | out
   partyType: text("party_type").notNull(), // customer | supplier | beneficiary
@@ -397,11 +432,12 @@ export const payments = pgTable("payments", {
   notes: text("notes"),
   createdBy: uuid("created_by"),
   createdAt: created(),
-}, (t) => [uniqueIndex("pay_ref").on(t.tenantId, t.reference)]);
+}, (t) => [uniqueIndex("pay_ref").on(t.tenantId, t.workspaceId, t.reference)]);
 
 // ───────────────────────── Ventes ─────────────────────────
 export const sales = pgTable("sales", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   number: text("number").notNull(),
   invoiceNumber: text("invoice_number"),
   status: text("status").notNull().default("validated"), // order | validated | cancelled
@@ -427,12 +463,13 @@ export const sales = pgTable("sales", {
   createdBy: uuid("created_by"),
   createdAt: created(),
 }, (t) => [
-  uniqueIndex("sales_number").on(t.tenantId, t.number),
-  uniqueIndex("sales_invoice").on(t.tenantId, t.invoiceNumber),
+  uniqueIndex("sales_number").on(t.tenantId, t.workspaceId, t.number),
+  uniqueIndex("sales_invoice").on(t.tenantId, t.workspaceId, t.invoiceNumber),
   index("sales_date").on(t.tenantId, t.saleDate),
 ]);
 export const saleItems = pgTable("sale_items", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   saleId: uuid("sale_id").notNull().references(() => sales.id),
   productId: uuid("product_id").notNull().references(() => products.id),
   qty: qty("qty"),
@@ -444,6 +481,7 @@ export const saleItems = pgTable("sale_items", {
 });
 export const saleItemLots = pgTable("sale_item_lots", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   saleItemId: uuid("sale_item_id").notNull().references(() => saleItems.id),
   saleId: uuid("sale_id").notNull().references(() => sales.id),
   productId: uuid("product_id").notNull().references(() => products.id),
@@ -454,6 +492,7 @@ export const saleItemLots = pgTable("sale_item_lots", {
 }, (t) => [index("sil_lot").on(t.tenantId, t.lotId)]);
 export const saleReturns = pgTable("sale_returns", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   number: text("number").notNull(),
   saleId: uuid("sale_id").notNull().references(() => sales.id),
   reason: text("reason").notNull(),
@@ -467,6 +506,7 @@ export const saleReturns = pgTable("sale_returns", {
 });
 export const saleReturnItems = pgTable("sale_return_items", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   returnId: uuid("return_id").notNull().references(() => saleReturns.id),
   saleItemId: uuid("sale_item_id").notNull().references(() => saleItems.id),
   productId: uuid("product_id").notNull().references(() => products.id),
@@ -477,6 +517,7 @@ export const saleReturnItems = pgTable("sale_return_items", {
 
 export const deliveries = pgTable("deliveries", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   number: text("number").notNull(),
   posId: uuid("pos_id").notNull().references(() => pointsOfSale.id),
   direction: text("direction").notNull().default("out"), // out : entrepôt → PDV ; return : PDV → entrepôt
@@ -487,6 +528,7 @@ export const deliveries = pgTable("deliveries", {
 });
 export const deliveryItems = pgTable("delivery_items", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   deliveryId: uuid("delivery_id").notNull().references(() => deliveries.id),
   productId: uuid("product_id").notNull().references(() => products.id),
   lotId: uuid("lot_id").notNull().references(() => lots.id),
@@ -497,6 +539,7 @@ export const deliveryItems = pgTable("delivery_items", {
 // ───────────────────────── Production ─────────────────────────
 export const recipes = pgTable("recipes", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   name: text("name").notNull(),
   productId: uuid("product_id").notNull().references(() => products.id),
   outputQty: qty("output_qty"),
@@ -506,12 +549,14 @@ export const recipes = pgTable("recipes", {
 });
 export const recipeItems = pgTable("recipe_items", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   recipeId: uuid("recipe_id").notNull().references(() => recipes.id),
   productId: uuid("product_id").notNull().references(() => products.id),
   qty: qty("qty"),
 });
 export const productions = pgTable("productions", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   number: text("number").notNull(),
   recipeId: uuid("recipe_id").notNull().references(() => recipes.id),
   productId: uuid("product_id").notNull().references(() => products.id),
@@ -536,9 +581,10 @@ export const productions = pgTable("productions", {
   rejectionReason: text("rejection_reason"),
   createdBy: uuid("created_by"),
   createdAt: created(),
-}, (t) => [uniqueIndex("prod_number").on(t.tenantId, t.number)]);
+}, (t) => [uniqueIndex("prod_number").on(t.tenantId, t.workspaceId, t.number)]);
 export const productionConsumptions = pgTable("production_consumptions", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   productionId: uuid("production_id").notNull().references(() => productions.id),
   productId: uuid("product_id").notNull().references(() => products.id),
   lotId: uuid("lot_id").notNull().references(() => lots.id),
@@ -547,6 +593,7 @@ export const productionConsumptions = pgTable("production_consumptions", {
 });
 export const qualitySpecs = pgTable("quality_specs", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   productId: uuid("product_id").references(() => products.id),
   parameter: text("parameter").notNull(),
   unit: text("unit"),
@@ -558,6 +605,7 @@ export const qualitySpecs = pgTable("quality_specs", {
 });
 export const qualityChecks = pgTable("quality_checks", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   productionId: uuid("production_id").notNull().references(() => productions.id),
   lotId: uuid("lot_id"),
   parameter: text("parameter").notNull(),
@@ -575,19 +623,22 @@ export const qualityChecks = pgTable("quality_checks", {
 // ───────────────────────── Comptabilité ─────────────────────────
 export const glAccounts = pgTable("gl_accounts", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   code: text("code").notNull(),
   label: text("label").notNull(),
   accountClass: integer("account_class").notNull(),
   type: text("type").notNull(), // asset | liability | equity | expense | income
   active: boolean("active").notNull().default(true),
-}, (t) => [uniqueIndex("gl_code").on(t.tenantId, t.code)]);
+}, (t) => [uniqueIndex("gl_code").on(t.tenantId, t.workspaceId, t.code)]);
 export const journals = pgTable("journals", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   code: text("code").notNull(),
   label: text("label").notNull(),
-}, (t) => [uniqueIndex("journal_code").on(t.tenantId, t.code)]);
+}, (t) => [uniqueIndex("journal_code").on(t.tenantId, t.workspaceId, t.code)]);
 export const journalEntries = pgTable("journal_entries", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   number: text("number").notNull(),
   journalCode: text("journal_code").notNull(),
   entryDate: date("entry_date", { mode: "string" }).notNull(),
@@ -597,9 +648,10 @@ export const journalEntries = pgTable("journal_entries", {
   reversesId: uuid("reverses_id"),
   createdBy: uuid("created_by"),
   createdAt: created(),
-}, (t) => [uniqueIndex("je_number").on(t.tenantId, t.number), index("je_source").on(t.tenantId, t.sourceType, t.sourceId)]);
+}, (t) => [uniqueIndex("je_number").on(t.tenantId, t.workspaceId, t.number), index("je_source").on(t.tenantId, t.sourceType, t.sourceId)]);
 export const journalLines = pgTable("journal_lines", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   entryId: uuid("entry_id").notNull().references(() => journalEntries.id),
   accountCode: text("account_code").notNull(),
   debit: numeric("debit", { precision: 18, scale: 2 }).notNull().default("0"),
@@ -608,6 +660,7 @@ export const journalLines = pgTable("journal_lines", {
 }, (t) => [index("jl_acc").on(t.tenantId, t.accountCode), index("jl_entry").on(t.entryId)]);
 export const accountingAttestations = pgTable("accounting_attestations", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   periodFrom: date("period_from", { mode: "string" }).notNull(),
   periodTo: date("period_to", { mode: "string" }).notNull(),
   accountantName: text("accountant_name").notNull(),
@@ -619,6 +672,7 @@ export const accountingAttestations = pgTable("accounting_attestations", {
 // ───────────────────────── Formations & accompagnements ─────────────────────────
 export const programs = pgTable("programs", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   name: text("name").notNull(),
   domain: text("domain"),
   description: text("description"),
@@ -628,6 +682,7 @@ export const programs = pgTable("programs", {
 });
 export const beneficiaries = pgTable("beneficiaries", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   code: text("code").notNull(),
   fullName: text("full_name").notNull(),
   phone: text("phone"), email: text("email"), address: text("address"),
@@ -642,9 +697,10 @@ export const beneficiaries = pgTable("beneficiaries", {
   agreedFee: money("agreed_fee"),
   currency: text("currency").notNull().default("USD"),
   createdAt: created(),
-}, (t) => [uniqueIndex("benef_code").on(t.tenantId, t.code)]);
+}, (t) => [uniqueIndex("benef_code").on(t.tenantId, t.workspaceId, t.code)]);
 export const trainingSessions = pgTable("training_sessions", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   programId: uuid("program_id").references(() => programs.id),
   title: text("title").notNull(),
   sessionDate: date("session_date", { mode: "string" }).notNull(),
@@ -657,6 +713,7 @@ export const trainingSessions = pgTable("training_sessions", {
 });
 export const attendances = pgTable("attendances", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   sessionId: uuid("session_id").notNull().references(() => trainingSessions.id),
   beneficiaryId: uuid("beneficiary_id").notNull().references(() => beneficiaries.id),
   present: boolean("present").notNull().default(false),
@@ -665,6 +722,7 @@ export const attendances = pgTable("attendances", {
 }, (t) => [uniqueIndex("att_unique").on(t.sessionId, t.beneficiaryId)]);
 export const beneficiaryNotes = pgTable("beneficiary_notes", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   beneficiaryId: uuid("beneficiary_id").notNull().references(() => beneficiaries.id),
   type: text("type").notNull(), // result | recommendation | note
   content: text("content").notNull(),
@@ -675,6 +733,7 @@ export const beneficiaryNotes = pgTable("beneficiary_notes", {
 // ───────────────────────── Fiscalité (règles configurables, jamais auto-appliquées) ─────────────────────────
 export const taxProfiles = pgTable("tax_profiles", {
   id: pk(), tenantId: tid().unique(),
+  workspaceId: uuid("workspace_id"),
   legalName: text("legal_name").notNull(),
   legalForm: text("legal_form").notNull().default("SARLU"),
   regimeStatus: text("regime_status").notNull().default("pending_verification"),
@@ -695,6 +754,7 @@ export const taxProfiles = pgTable("tax_profiles", {
 
 export const taxRuleVersions = pgTable("tax_rule_versions", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   taxType: text("tax_type").notNull(),
   version: integer("version").notNull(),
   legalReference: text("legal_reference").notNull(),
@@ -711,6 +771,7 @@ export const taxRuleVersions = pgTable("tax_rule_versions", {
 
 export const taxObligations = pgTable("tax_obligations", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   taxType: text("tax_type").notNull(),
   periodFrom: date("period_from", { mode: "string" }).notNull(),
   periodTo: date("period_to", { mode: "string" }).notNull(),
@@ -730,6 +791,7 @@ export const taxObligations = pgTable("tax_obligations", {
 
 export const taxPayments = pgTable("tax_payments", {
   id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
   obligationId: uuid("obligation_id").notNull().references(() => taxObligations.id),
   amount: numeric("amount", { precision: 18, scale: 2 }).notNull(),
   currency: text("currency").notNull().default("CDF"),

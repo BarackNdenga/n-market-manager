@@ -8,15 +8,15 @@ src/app/api/[...path]    Point d'entrée HTTP unique → src/server/api/router.t
 src/server/api/          API : routage, session, RBAC, validation Zod, erreurs, CSRF, OpenAPI
 src/server/modules/*.ts  Services métier (transactions, règles, calculs) — aucune dépendance UI
 src/lib/                 Logique pure partagée (moteur de coût, permissions, formats) — testée unitairement
-src/server/db/tx.ts      Transactions liées à un tenant (SET LOCAL ROLE + app.tenant_id → RLS)
+src/server/db/tx.ts      Transactions liées à un tenant et un espace admin (SET LOCAL ROLE + contexte RLS)
 src/db/schema.ts         Schéma Drizzle (persistance) ; src/db/hardening.ts : RLS, triggers, contraintes
 ```
 
 ## 2. Multi-tenant et sécurité
-- Chaque table métier porte `tenant_id` (FK `ON DELETE CASCADE`). Tous les services filtrent par tenant **et** s'exécutent sous le rôle PostgreSQL non-superuser `nmarket_app` avec une politique **RLS** `tenant_isolation` (`tenant_id = current_setting('app.tenant_id')`) : même un oubli de filtre applicatif ne fuit pas de données (testé).
+- Chaque table métier porte `tenant_id`; les tables métier et leurs données ont aussi un `workspace_id`. Les requêtes passent par `withTenant(tenantId, workspaceId, ...)` sous le rôle PostgreSQL `nmarket_app`. La politique RLS contrôle les deux identifiants, y compris les rapports et requêtes SQL brutes.
 - Tables hors RLS : `tenants`, `users`, `sessions` (authentification, filtrées par code). `admin_invitations` est isolée par tenant avec RLS ; son secret d'invitation est conservé uniquement sous forme de hash.
 - Authentification : Argon2id, session serveur (cookie HttpOnly, SameSite=Lax, Secure derrière HTTPS), jeton aléatoire 256 bits stocké haché SHA-256, verrouillage 15 min après 5 échecs, limitation de débit par IP.
-- RBAC : 9 rôles, permissions configurables par entreprise (`role_permissions`) ; l'administrateur de l'entreprise a toujours toutes les permissions. Le super administrateur n'a aucune permission métier.
+- RBAC : les permissions (`role_permissions`) sont propres à chaque espace. Le rôle `company_admin` a toutes les permissions dans son propre espace. Le rôle `marketer` n'a par défaut ni accès aux clients, ventes, finances, ni coûts/stock détaillés. Le super administrateur n'a aucune permission métier.
 - Protection CSRF (contrôle `Origin` / `Sec-Fetch-Site`), validation Zod de toutes les entrées, requêtes paramétrées (pas de SQL concaténé), en-têtes de sécurité (`next.config.ts`), journal d'audit immuable.
 - Immuabilité imposée par triggers PostgreSQL : `stock_movements`, `fin_transactions`, `journal_entries`, `journal_lines`, `audit_logs` (UPDATE/DELETE interdits ; correction = contre-passation tracée). La purge n'est possible que via `app.allow_purge` (tests, suppression d'un tenant).
 - Équilibre comptable : contrainte différée `nm_balance` (Σ débit = Σ crédit vérifié au COMMIT) en plus du contrôle applicatif.
@@ -34,7 +34,7 @@ src/db/schema.ts         Schéma Drizzle (persistance) ; src/db/hardening.ts : R
 | Comptabilité | `gl_accounts` (plan SYSCOHADA), `journals`, `journal_entries`, `journal_lines`, `accounting_attestations` |
 | Accompagnement | `programs`, `beneficiaries`, `training_sessions`, `attendances`, `beneficiary_notes` |
 
-Le schéma complet et commenté est dans `src/db/schema.ts` ; la migration SQL initiale dans `drizzle/0000_init.sql`.
+Le schéma complet et commenté est dans `src/db/schema.ts` ; les migrations SQL sont dans `drizzle/`. La migration `0004_admin_workspaces.sql` ajoute les espaces sans effacer les historiques. Les données attribuables par un auteur ou une relation parent fiable sont rattachées. Une relation vers un parent non attribué ou un autre espace met la ligne dépendante en quarantaine (`workspace_id` reste `NULL`). Les permissions personnalisées impossibles à rattacher restent dans `role_permissions_quarantine`.
 
 ## 4. Règles métier clés
 - **Stock disponible = Σ entrées − Σ sorties** (calcul sur les mouvements, jamais de compteur modifiable). Verrou `SELECT … FOR UPDATE` des produits pour sérialiser les opérations concurrentes ; stock négatif impossible.

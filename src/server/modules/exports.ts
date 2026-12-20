@@ -132,7 +132,7 @@ export async function reportXlsx(ctx: Ctx, r: ReportData): Promise<Buffer> {
 export async function invoicePdf(ctx: Ctx, saleId: string): Promise<Buffer> {
   const d = await getSale(ctx, saleId);
   const t = await tenantInfo(ctx.tenantId);
-  const [taxProfile] = await withTenant(ctx.tenantId, (tx) => tx.select().from(taxProfiles).where(eq(taxProfiles.tenantId, ctx.tenantId)));
+  const [taxProfile] = await withTenant(ctx.tenantId, ctx.workspaceId, (tx) => tx.select().from(taxProfiles).where(eq(taxProfiles.tenantId, ctx.tenantId)));
   const s = d.sale;
   const cur = s.currency;
   const { doc, done } = newDoc();
@@ -170,7 +170,7 @@ export async function invoicePdf(ctx: Ctx, saleId: string): Promise<Buffer> {
 
 export async function receiptPdf(ctx: Ctx, paymentId: string): Promise<Buffer> {
   const t = await tenantInfo(ctx.tenantId);
-  const row = await withTenant(ctx.tenantId, async (tx) => {
+  const row = await withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [p] = await tx.select().from(payments).where(and(eq(payments.id, paymentId), eq(payments.tenantId, ctx.tenantId)));
     if (!p) throw notFound("Paiement introuvable");
     const [c] = p.customerId ? await tx.select().from(customers).where(eq(customers.id, p.customerId)) : [null];

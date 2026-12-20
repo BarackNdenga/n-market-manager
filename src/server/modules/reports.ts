@@ -10,7 +10,7 @@
 import { sql } from "drizzle-orm";
 import { withTenant, type Tx } from "@/server/db/tx";
 import { notifications, tenants } from "@/db/schema";
-import { eq, and, desc } from "drizzle-orm";
+import { eq, and, desc, inArray } from "drizzle-orm";
 import { num, round2, today, type Ctx } from "@/server/lib/core";
 import { marginBreakdown } from "@/lib/cost-engine";
 import { EXPENSE_CATEGORIES } from "@/lib/format";
@@ -56,9 +56,9 @@ export async function dashboard(ctx: Ctx, from: string, to: string) {
   const accountsList = await listAccounts(ctx);
   const alerts = (await stockLevels(ctx, {})).filter((s) => s.alert);
   const pos = await posPerformance(ctx, { from, to });
-  const [t] = await withTenant(ctx.tenantId, (tx) => tx.select().from(tenants).where(eq(tenants.id, ctx.tenantId)));
+  const [t] = await withTenant(ctx.tenantId, ctx.workspaceId, (tx) => tx.select().from(tenants).where(eq(tenants.id, ctx.tenantId)));
   const expiring = await expiringLots(ctx, t?.expiryAlertDays ?? 30);
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const res = await periodResult(tx, ctx.tenantId, from, to);
     const monthStart = `${today().slice(0, 8)}01`;
     const monthRes = await periodResult(tx, ctx.tenantId, monthStart, today());
@@ -131,7 +131,7 @@ const C = (key: string, label: string, type: ReportColumn["type"] = "text"): Rep
 export async function buildReport(ctx: Ctx, type: string, from: string, to: string): Promise<ReportData> {
   const subtitle = `Période du ${from.split("-").reverse().join("/")} au ${to.split("-").reverse().join("/")} — montants en USD (devise de base) sauf mention contraire`;
   const base = { type, title: TITLES[type] ?? type, subtitle };
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const q = async (s: ReturnType<typeof sql>) => (await tx.execute(s)).rows as Row[];
     const sumRows = (rows: Row[], keys: string[]) => Object.fromEntries(keys.map((k) => [k, round2(rows.reduce((s, r) => s + n(r[k]), 0))]));
     switch (type) {
@@ -235,29 +235,41 @@ export async function buildReport(ctx: Ctx, type: string, from: string, to: stri
 
 // ───────────── Notifications ─────────────
 export async function refreshNotifications(ctx: Ctx) {
-  const lv = (await stockLevels(ctx, {})).filter((s) => s.alert);
-  const [t] = await withTenant(ctx.tenantId, (tx) => tx.select().from(tenants).where(eq(tenants.id, ctx.tenantId)));
-  const exp = await expiringLots(ctx, t?.expiryAlertDays ?? 30);
-  await withTenant(ctx.tenantId, async (tx) => {
+  const canSeeStock = ctx.permissions.includes("stock.view");
+  const canSeeTraining = ctx.permissions.includes("training.view");
+  const canSeeSupplierInvoices = ctx.permissions.includes("purchases.view") || ctx.permissions.includes("finance.view");
+  const lv = canSeeStock ? (await stockLevels(ctx, {})).filter((s) => s.alert) : [];
+  const [t] = canSeeStock ? await withTenant(ctx.tenantId, ctx.workspaceId, (tx) => tx.select().from(tenants).where(eq(tenants.id, ctx.tenantId))) : [undefined];
+  const exp = canSeeStock ? await expiringLots(ctx, t?.expiryAlertDays ?? 30) : [];
+  await withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const items: { dedupeKey: string; type: string; severity: string; title: string; body: string; link: string }[] = [];
     for (const s of lv) items.push({ dedupeKey: `low:${s.id}:${today()}`, type: "stock", severity: "danger", title: `Stock bas : ${s.name}`, body: `Disponible ${s.totalQty} ${s.unit} (seuil ${s.minStock}).`, link: "/stocks" });
     for (const l of exp) items.push({ dedupeKey: `exp:${l.id}:${l.expired ? "x" : "w"}`, type: "expiry", severity: l.expired ? "danger" : "warning", title: `${l.expired ? "Lot périmé" : "Péremption proche"} : ${l.productName}`, body: `Lot ${l.lotNumber} — ${l.expiryDate} (${l.balance} ${l.unit} en stock).`, link: `/tracabilite/${l.id}` });
-    const sess = await tx.execute(sql`select id, title, session_date, start_time from training_sessions where tenant_id = ${ctx.tenantId} and status = 'planned' and session_date between ${today()}::date and (${today()}::date + 2)`);
-    for (const s of sess.rows as Row[]) items.push({ dedupeKey: `sess:${s.id}`, type: "training", severity: "info", title: `Rappel de séance : ${s.title}`, body: `Le ${String(s.session_date).slice(0, 10).split("-").reverse().join("/")} ${s.start_time ?? ""}`, link: "/accompagnements" });
-    const due = await tx.execute(sql`select i.id, i.number, i.due_date, s.name from supplier_invoices i join suppliers s on s.id = i.supplier_id where i.tenant_id = ${ctx.tenantId} and i.total > i.paid and i.due_date < ${today()}::date`);
-    for (const d of due.rows as Row[]) items.push({ dedupeKey: `due:${d.id}`, type: "debt", severity: "warning", title: `Facture fournisseur échue : ${d.number}`, body: `${d.name} — échéance ${String(d.due_date).slice(0, 10).split("-").reverse().join("/")}`, link: "/achats" });
+    if (canSeeTraining) {
+      const sess = await tx.execute(sql`select id, title, session_date, start_time from training_sessions where tenant_id = ${ctx.tenantId} and status = 'planned' and session_date between ${today()}::date and (${today()}::date + 2)`);
+      for (const s of sess.rows as Row[]) items.push({ dedupeKey: `sess:${s.id}`, type: "training", severity: "info", title: `Rappel de séance : ${s.title}`, body: `Le ${String(s.session_date).slice(0, 10).split("-").reverse().join("/")} ${s.start_time ?? ""}`, link: "/accompagnements" });
+    }
+    if (canSeeSupplierInvoices) {
+      const due = await tx.execute(sql`select i.id, i.number, i.due_date, s.name from supplier_invoices i join suppliers s on s.id = i.supplier_id where i.tenant_id = ${ctx.tenantId} and i.total > i.paid and i.due_date < ${today()}::date`);
+      for (const d of due.rows as Row[]) items.push({ dedupeKey: `due:${d.id}`, type: "debt", severity: "warning", title: `Facture fournisseur échue : ${d.number}`, body: `${d.name} — échéance ${String(d.due_date).slice(0, 10).split("-").reverse().join("/")}`, link: "/achats" });
+    }
     if (items.length) await tx.insert(notifications).values(items.map((i) => ({ tenantId: ctx.tenantId, ...i }))).onConflictDoNothing();
   });
 }
 export async function listNotifications(ctx: Ctx) {
   await refreshNotifications(ctx);
-  return withTenant(ctx.tenantId, async (tx) => {
-    const rows = await tx.select().from(notifications).where(eq(notifications.tenantId, ctx.tenantId)).orderBy(desc(notifications.createdAt)).limit(40);
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const visibleTypes = [
+      ...(ctx.permissions.includes("stock.view") ? ["stock", "expiry"] : []),
+      ...(ctx.permissions.includes("training.view") ? ["training"] : []),
+      ...(ctx.permissions.includes("purchases.view") || ctx.permissions.includes("finance.view") ? ["debt"] : []),
+    ];
+    const rows = visibleTypes.length ? await tx.select().from(notifications).where(and(eq(notifications.tenantId, ctx.tenantId), inArray(notifications.type, visibleTypes))).orderBy(desc(notifications.createdAt)).limit(40) : [];
     return { items: rows, unread: rows.filter((r) => !r.read).length };
   });
 }
 export async function markNotificationsRead(ctx: Ctx, id?: string) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     await tx.update(notifications).set({ read: true }).where(id ? and(eq(notifications.tenantId, ctx.tenantId), eq(notifications.id, id)) : eq(notifications.tenantId, ctx.tenantId));
     return { ok: true };
   });
@@ -266,7 +278,7 @@ export async function markNotificationsRead(ctx: Ctx, id?: string) {
 // ───────────── Recherche globale ─────────────
 export async function globalSearch(ctx: Ctx, term: string) {
   const like = `%${term}%`;
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const p = ctx.permissions;
     const out: { type: string; label: string; sub?: string; href: string }[] = [];
     const run = async (perm: string, s: ReturnType<typeof sql>, map: (r: Row) => { type: string; label: string; sub?: string; href: string }) => {

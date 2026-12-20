@@ -95,7 +95,7 @@ describe("Permissions (RBAC) — test 17", () => {
 describe("Invitations coadministrateur", () => {
   it("crée un lien à usage unique et permet au destinataire de choisir son mot de passe", async () => {
     const email = `coadmin-${uid()}@test.local`;
-    const created = await call("POST", "/admin/admin-invitations", { cookie: adminCookie, body: { name: "Co-administratrice", email } });
+    const created = await call("POST", "/admin/admin-invitations", { cookie: adminCookie, body: { name: "Co-administratrice", email, role: "company_admin" } });
     expect(created.status).toBe(200);
     const invitation = await json(created);
     expect(invitation.token).toMatch(/^[A-Za-z0-9_-]{40,}$/);
@@ -109,6 +109,41 @@ describe("Invitations coadministrateur", () => {
     const me = await json(await call("GET", "/auth/me", { cookie }));
     expect(me.user.role).toBe("company_admin");
     expect(me.user.permissions).toContain("users.manage");
+    expect(me.user.workspaceId).not.toBe(A.workspaceId);
+    const own = await json(await call("POST", "/products", { cookie, body: { name: "Produit Co-admin", sku: `CA-${uid()}` } }));
+    expect(own.id).toBeTruthy();
+    expect((await json(await call("GET", "/products", { cookie: adminCookie }))).some((p: { id: string }) => p.id === own.id)).toBe(false);
+    expect((await call("PATCH", `/products/${own.id}`, { cookie: adminCookie, body: { name: "Modification inter-espace" } })).status).toBe(404);
+  });
+  it("respecte le poste marketeur du jeton et refuse ventes, clients et finances par défaut", async () => {
+    const email = `marketer-${uid()}@test.local`;
+    const created = await call("POST", "/admin/admin-invitations", { cookie: adminCookie, body: { name: "Market", email, role: "marketer" } });
+    expect(created.status).toBe(200);
+    const invitation = await json(created);
+    const preview = await json(await call("GET", `/auth/admin-invitations/${invitation.token}`));
+    expect(preview.role).toBe("marketer");
+    expect((await call("POST", "/auth/admin-invitations/accept", { body: { token: invitation.token, password: PASSWORD } })).status).toBe(200);
+    const cookie = await login(email);
+    expect((await call("GET", "/products", { cookie })).status).toBe(200);
+    expect((await call("GET", "/sales", { cookie })).status).toBe(403);
+    expect((await call("GET", "/customers", { cookie })).status).toBe(403);
+    expect((await call("GET", "/finance/accounts", { cookie })).status).toBe(403);
+  });
+  it("rattache un compte historique en quarantaine seulement après acceptation d’une invitation", async () => {
+    const { db } = await import("@/db");
+    const { users } = await import("@/db/schema");
+    const { hashPassword } = await import("@/server/auth/auth");
+    const email = `legacy-${uid()}@test.local`;
+    await db.insert(users).values({ tenantId: A.tenantId, workspaceId: null, email, name: "Compte historique", passwordHash: await hashPassword(PASSWORD), role: "sales" });
+    const created = await call("POST", "/admin/admin-invitations", { cookie: adminCookie, body: { name: "Compte réaffecté", email, role: "marketer" } });
+    expect(created.status).toBe(200);
+    const invitation = await json(created);
+    expect((await call("POST", "/auth/admin-invitations/accept", { body: { token: invitation.token, password: PASSWORD } })).status).toBe(200);
+    const cookie = await login(email);
+    const me = await json(await call("GET", "/auth/me", { cookie }));
+    expect(me.user.role).toBe("marketer");
+    expect(me.user.workspaceId).toBe(A.workspaceId);
+    expect((await call("GET", "/sales", { cookie })).status).toBe(403);
   });
   it("refuse la création directe d'un compte administrateur par l'ancienne route", async () => {
     const r = await call("POST", "/admin/users", { cookie: adminCookie, body: { name: "À inviter", email: `direct-${uid()}@test.local`, role: "company_admin", password: PASSWORD } });

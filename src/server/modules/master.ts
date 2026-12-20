@@ -25,19 +25,22 @@ export const productSchema = productBase.superRefine((v, c) => {
 export const productPatchSchema = productBase.partial().extend({ active: z.boolean().optional() });
 
 export async function listProducts(ctx: Ctx, q: { kind?: string; search?: string; all?: boolean }) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select p.*, coalesce((select sum(m.qty) from stock_movements m where m.product_id = p.id), 0) as stock_qty
       from products p where p.tenant_id = ${ctx.tenantId} and (${q.all ?? false} or p.active = true)
         and (${q.kind ?? null}::text is null or p.kind = ${q.kind ?? null})
         and (${q.search ?? null}::text is null or p.name ilike ${"%" + (q.search ?? "") + "%"} or p.sku ilike ${"%" + (q.search ?? "") + "%"})
       order by p.name`);
-    return (r.rows as Record<string, unknown>[]).map((x) => ({
+    const items = (r.rows as Record<string, unknown>[]).map((x) => ({
       id: x.id, name: x.name, sku: x.sku, category: x.category, kind: x.kind, photoUrl: x.photo_url, description: x.description, unit: x.unit, packaging: x.packaging,
       purchasePrice: num(x.purchase_price as string), costPrice: num(x.cost_price as string), salePrice: num(x.sale_price as string), minStock: num(x.min_stock as string),
       storageConditions: x.storage_conditions, shelfLifeDays: x.shelf_life_days, shelfLifeValidatedBy: x.shelf_life_validated_by, shelfLifeValidatedAt: x.shelf_life_validated_at,
       rotation: x.rotation, targetMarginPct: x.target_margin_pct == null ? null : num(x.target_margin_pct as string), active: x.active, stockQty: num(x.stock_qty as string),
     }));
+    if (ctx.role !== "marketer") return items;
+    return items.map(({ id, name, sku, category, kind, photoUrl, description, unit, packaging, salePrice, active }) =>
+      ({ id, name, sku, category, kind, photoUrl, description, unit, packaging, salePrice, active }));
   });
 }
 const prodVals = (i: Partial<z.infer<typeof productSchema>>) => {
@@ -46,14 +49,14 @@ const prodVals = (i: Partial<z.infer<typeof productSchema>>) => {
   return o;
 };
 export async function createProduct(ctx: Ctx, i: z.infer<typeof productSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [p] = await tx.insert(products).values({ tenantId: ctx.tenantId, ...(prodVals(i) as object), name: i.name, sku: i.sku.toUpperCase() }).returning();
     await audit(tx, ctx, "create", "product", p.id, { sku: p.sku });
     return p;
   });
 }
 export async function updateProduct(ctx: Ctx, id: string, i: z.infer<typeof productPatchSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [cur] = await tx.select().from(products).where(and(eq(products.id, id), eq(products.tenantId, ctx.tenantId)));
     if (!cur) throw notFound("Produit introuvable");
     const days = i.shelfLifeDays !== undefined ? i.shelfLifeDays : cur.shelfLifeDays;
@@ -74,7 +77,7 @@ export const customerSchema = z.object({
 });
 export const customerPatchSchema = customerSchema.partial().extend({ active: z.boolean().optional() });
 export async function listCustomers(ctx: Ctx, q: { search?: string; all?: boolean }) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select c.*, coalesce((select sum(s.balance / s.fx_rate) from sales s where s.customer_id = c.id and s.status = 'validated'), 0) as balance_usd,
         coalesce((select sum((s.total - s.returned_total) / s.fx_rate) from sales s where s.customer_id = c.id and s.status = 'validated'), 0) as purchases_usd,
@@ -89,7 +92,7 @@ export async function listCustomers(ctx: Ctx, q: { search?: string; all?: boolea
   });
 }
 export async function createCustomer(ctx: Ctx, i: z.infer<typeof customerSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const code = i.code ?? (await nextNumber(tx, ctx.tenantId, "customer", "CLI"));
     const [c] = await tx.insert(customers).values({ tenantId: ctx.tenantId, ...i, code, creditLimit: String(i.creditLimit) }).returning();
     await audit(tx, ctx, "create", "customer", c.id);
@@ -97,7 +100,7 @@ export async function createCustomer(ctx: Ctx, i: z.infer<typeof customerSchema>
   });
 }
 export async function updateCustomer(ctx: Ctx, id: string, i: z.infer<typeof customerPatchSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const { creditLimit, code, ...rest } = i;
     const [c] = await tx.update(customers).set({ ...rest, ...(code ? { code } : {}), ...(creditLimit !== undefined ? { creditLimit: String(creditLimit) } : {}) })
       .where(and(eq(customers.id, id), eq(customers.tenantId, ctx.tenantId))).returning();
@@ -107,7 +110,7 @@ export async function updateCustomer(ctx: Ctx, id: string, i: z.infer<typeof cus
   });
 }
 export async function customerDetail(ctx: Ctx, id: string) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [c] = await tx.select().from(customers).where(and(eq(customers.id, id), eq(customers.tenantId, ctx.tenantId)));
     if (!c) throw notFound("Client introuvable");
     const sales = await tx.execute(sql`select id, number, invoice_number, sale_date, status, currency, total, paid, returned_total, balance from sales where customer_id = ${id} and tenant_id = ${ctx.tenantId} order by sale_date desc, created_at desc limit 100`);
@@ -124,7 +127,7 @@ export const supplierSchema = z.object({
 });
 export const supplierPatchSchema = supplierSchema.partial().extend({ active: z.boolean().optional() });
 export async function listSuppliers(ctx: Ctx, q: { search?: string; all?: boolean }) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select s.*, coalesce((select sum((i.total - i.paid) / i.fx_rate) from supplier_invoices i where i.supplier_id = s.id), 0) as payable_usd
       from suppliers s where s.tenant_id = ${ctx.tenantId} and (${q.all ?? false} or s.active = true)
@@ -137,7 +140,7 @@ export async function listSuppliers(ctx: Ctx, q: { search?: string; all?: boolea
   });
 }
 export async function createSupplier(ctx: Ctx, i: z.infer<typeof supplierSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const code = i.code ?? (await nextNumber(tx, ctx.tenantId, "supplier", "FOU"));
     const [s] = await tx.insert(suppliers).values({ tenantId: ctx.tenantId, ...i, code }).returning();
     await audit(tx, ctx, "create", "supplier", s.id);
@@ -145,7 +148,7 @@ export async function createSupplier(ctx: Ctx, i: z.infer<typeof supplierSchema>
   });
 }
 export async function updateSupplier(ctx: Ctx, id: string, i: z.infer<typeof supplierPatchSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const { code, ...rest } = i;
     const [s] = await tx.update(suppliers).set({ ...rest, ...(code ? { code } : {}) }).where(and(eq(suppliers.id, id), eq(suppliers.tenantId, ctx.tenantId))).returning();
     if (!s) throw notFound("Fournisseur introuvable");
@@ -154,7 +157,7 @@ export async function updateSupplier(ctx: Ctx, id: string, i: z.infer<typeof sup
   });
 }
 export async function supplierDetail(ctx: Ctx, id: string) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [s] = await tx.select().from(suppliers).where(and(eq(suppliers.id, id), eq(suppliers.tenantId, ctx.tenantId)));
     if (!s) throw notFound("Fournisseur introuvable");
     const prices = await tx.execute(sql`select h.price_date, h.price, h.currency, p.name as product_name from supplier_price_history h join products p on p.id = h.product_id where h.supplier_id = ${id} and h.tenant_id = ${ctx.tenantId} order by h.price_date desc, h.id limit 100`);
@@ -170,7 +173,7 @@ export const posSchema = z.object({
 });
 export const posPatchSchema = posSchema.partial().extend({ active: z.boolean().optional() });
 export async function createPos(ctx: Ctx, i: z.infer<typeof posSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [p] = await tx.insert(pointsOfSale).values({ tenantId: ctx.tenantId, ...i, restockFrequencyDays: i.restockFrequencyDays ?? null }).returning();
     await tx.insert(locations).values({ tenantId: ctx.tenantId, name: `PDV — ${p.name}`, type: "pos", posId: p.id });
     await audit(tx, ctx, "create", "pos", p.id);
@@ -178,7 +181,7 @@ export async function createPos(ctx: Ctx, i: z.infer<typeof posSchema>) {
   });
 }
 export async function updatePos(ctx: Ctx, id: string, i: z.infer<typeof posPatchSchema>) {
-  return withTenant(ctx.tenantId, async (tx) => {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [p] = await tx.update(pointsOfSale).set(i).where(and(eq(pointsOfSale.id, id), eq(pointsOfSale.tenantId, ctx.tenantId))).returning();
     if (!p) throw notFound("Point de vente introuvable");
     await audit(tx, ctx, "update", "pos", id, i);
@@ -186,5 +189,5 @@ export async function updatePos(ctx: Ctx, id: string, i: z.infer<typeof posPatch
   });
 }
 export async function listPosBasic(ctx: Ctx) {
-  return withTenant(ctx.tenantId, (tx) => tx.select().from(pointsOfSale).where(eq(pointsOfSale.tenantId, ctx.tenantId)).orderBy(asc(pointsOfSale.name)));
+  return withTenant(ctx.tenantId, ctx.workspaceId, (tx) => tx.select().from(pointsOfSale).where(eq(pointsOfSale.tenantId, ctx.tenantId)).orderBy(asc(pointsOfSale.name)));
 }

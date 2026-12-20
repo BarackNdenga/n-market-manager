@@ -9,6 +9,7 @@ export const ROLES = {
   cashier: "Caissier",
   accountant: "Comptable",
   trainer: "Formateur",
+  marketer: "Marketeur",
   stock_manager: "Gestionnaire de stock",
 } as const;
 export type Role = keyof typeof ROLES;
@@ -48,6 +49,8 @@ export const PERMISSIONS: Record<string, string> = {
   "training.manage": "Gérer formations et accompagnements",
   "reports.view": "Consulter les rapports",
   "reports.export": "Exporter PDF / Excel",
+  "marketing.view": "Consulter les espaces marketing",
+  "marketing.manage": "Gérer les contenus et campagnes marketing",
   "users.manage": "Gérer les utilisateurs",
   "roles.manage": "Configurer les permissions",
   "settings.manage": "Modifier les paramètres de l'entreprise",
@@ -76,6 +79,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<Exclude<Role, "super_admin">, stri
     "reports.export", "tax.view",
   ],
   trainer: ["training.view", "training.manage"],
+  marketer: ["marketing.view", "marketing.manage", "products.view"],
   stock_manager: [
     "dashboard.view", "products.view", "products.manage", "suppliers.view", "purchases.view", "purchases.manage",
     "stock.view", "stock.manage", "pos.view", "pos.manage", "traceability.view", "reports.view",
@@ -83,7 +87,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<Exclude<Role, "super_admin">, stri
 };
 
 export type SessionUser = {
-  id: string; name: string; email: string; role: Role; tenantId: string | null; tenantName: string | null; permissions: string[];
+  id: string; name: string; email: string; role: Role; tenantId: string | null; tenantName: string | null;
+  workspaceId: string | null; permissions: string[];
 };
 
 export const can = (perms: string[] | undefined, p: string) => !!perms?.includes(p);

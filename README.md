@@ -22,7 +22,7 @@ npm run dev                     # http://localhost:3000
 ```
 Pour le développement local, définissez dans un fichier `.env` une `DATABASE_URL` pointant vers une base de développement uniquement. Pour la production sur **Hostinger VPS**, suivez `docs/DEPLOY.md` : Docker Compose, PostgreSQL non exposé sur Internet, Caddy/HTTPS, bootstrap initial et sauvegardes. L’hébergement mutualisé standard n’est pas la cible de déploiement de cette application.
 
-Aucun formulaire public ne permet de créer un compte. Le bootstrap initial du propriétaire de plateforme et de l'administrateur d'entreprise s'exécute dans le conteneur Railway. Ensuite, l'administrateur de l'entreprise peut créer les comptes de l'équipe depuis Administration → Utilisateurs ; le serveur applique cette règle même si un autre rôle reçoit `users.manage`. L'administrateur principal peut aussi inviter un coadministrateur : un lien unique, stocké sous forme hachée et valable 7 jours, permet au destinataire de choisir son mot de passe et de rejoindre l'entreprise. L'envoi est manuel (copie ou partage WhatsApp), aucun service e-mail n'est requis. Voir `docs/USER_GUIDE.md`.
+Aucun formulaire public ne permet de créer un compte. L'administrateur choisit un poste dans Administration → Utilisateurs, renseigne le nom et l'adresse e-mail, puis transmet le lien d'invitation à usage unique, valable 7 jours. Le destinataire choisit son mot de passe; le rôle choisi est appliqué côté serveur. Chaque administrateur, y compris un coadministrateur, dispose d'un espace et d'un tableau de bord distincts. Le rôle marketeur n'accède pas par défaut aux ventes détaillées, aux clients ni aux finances. L'envoi est manuel (copie ou partage WhatsApp), aucun service e-mail n'est requis. Voir `docs/USER_GUIDE.md` et `docs/ADMIN_WORKSPACES.md`.
 
 ## Tests
 ```bash
@@ -42,7 +42,7 @@ Les tests créent leurs propres entreprises jetables et les purgent ensuite. Cou
 | 11-12 | Dépense, trésorerie (transfert interne neutre) | integration › 5. Dépenses |
 | 13-14 | Traçabilité d'un lot, clients destinataires (rappel) | integration › 6. Traçabilité |
 | 15 | Points de vente | integration › 7. Points de vente |
-| 16 | Isolation entre entreprises (applicative + RLS) | integration › 10 · e2e › API autre entreprise |
+| 16 | Isolation entre entreprises et entre espaces d'un même tenant | integration › 10 · e2e › coadministrateurs |
 | 17 | Permissions | e2e › Permissions (RBAC) |
 | — | Invitation coadministrateur, acceptation à usage unique et droits | e2e › Invitations coadministrateur |
 | 18-19 | Export PDF / Excel | integration › 9 · e2e › exports |
@@ -54,6 +54,7 @@ Autres garanties testées : idempotence (clés dupliquées, requêtes concurrent
 - `docs/ARCHITECTURE.md` — architecture, modèle de données, règles métier, phasage, risques.
 - `docs/USER_GUIDE.md` — guide utilisateur.
 - `docs/DEPLOY.md` — déploiement sur Hostinger VPS avec Docker Compose, PostgreSQL privé, Caddy/HTTPS, image GHCR, bootstrap initial et sauvegardes.
+- `docs/ADMIN_WORKSPACES.md` — séparation par administrateur, règles d'attribution et quarantaine de l'historique.
 - Image conteneur : `ghcr.io/barackndenga/n-market-manager:latest` (construite par `.github/workflows/publish.yml`).
 - API : **`/api/openapi.json`** (OpenAPI 3, généré depuis le registre des routes, avec les permissions requises par route).
 
