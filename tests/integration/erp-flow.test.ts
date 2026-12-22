@@ -77,6 +77,28 @@ describe("2. Achats, stock, dette fournisseur", () => {
     const acct = (await fin.listAccounts(A.ctx)).find((a) => a.id === ids.cash)!;
     expect(acct.balance).toBe(400);
   });
+  it("capitalise les frais annexes au coût des lots et répartit les réceptions partielles — exemple 10 sacs", async () => {
+    const product = await master.createProduct(A.ctx, master.productSchema.parse({ name: "Arachides frais capitalisés", sku: "ARACH-FRAIS", kind: "raw_material", unit: "sac" }));
+    const po = await purchasing.createOrder(A.ctx, purchasing.orderSchema.parse({
+      supplierId: ids.supplier, ancillaryCosts: 20, items: [{ productId: product.id, qty: 10, unitPrice: 50 }],
+    }));
+    expect(n(po.total)).toBe(520);
+    const orderLine = ((await purchasing.getOrder(A.ctx, po.id)).items as { id: string }[])[0];
+    const first = await purchasing.receiveOrder(A.ctx, po.id, purchasing.receiveSchema.parse({
+      idempotencyKey: "fee-receipt-1", items: [{ orderItemId: orderLine.id, qty: 3 }],
+    }));
+    expect(first.ancillaryCosts).toBe(6);
+    expect(first.invoiceTotal).toBe(156);
+    const second = await purchasing.receiveOrder(A.ctx, po.id, purchasing.receiveSchema.parse({
+      idempotencyKey: "fee-receipt-2", items: [{ orderItemId: orderLine.id, qty: 7 }],
+    }));
+    expect(second.ancillaryCosts).toBe(14);
+    expect(second.invoiceTotal).toBe(364);
+    const value = await withTenant(A.tenantId, A.workspaceId, (tx) => tx.execute(sql`select sum(qty * unit_cost) as value, min(unit_cost) as unit_cost from stock_movements where product_id = ${product.id} and type = 'receipt'`));
+    expect(n((value.rows[0] as { value: string }).value)).toBe(520);
+    const lots = await withTenant(A.tenantId, A.workspaceId, (tx) => tx.execute(sql`select distinct unit_cost from lots where product_id = ${product.id}`));
+    expect(n((lots.rows[0] as { unit_cost: string }).unit_cost)).toBe(52);
+  });
   it("un retry de transfert ou d’inventaire ne duplique aucun mouvement", async () => {
     const warehouse = (await stock.listLocations(A.ctx)).find((l) => l.type === "warehouse")!;
     const posRecord = await master.createPos(A.ctx, master.posSchema.parse({ name: `PDV ${Date.now()}` }));

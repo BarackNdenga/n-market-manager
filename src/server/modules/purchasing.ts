@@ -7,11 +7,13 @@ import { AppError, audit, badRequest, claimIdempotency, conflict, lockProducts, 
 import { postEntry, stockAccount } from "./accounting";
 import { fxFor, getAccount, recordPayment } from "./finance";
 import { createLot, getMainLocation, recordMovement } from "./stock";
+import { allocateMoneyByWeights, allocateReceiptShare } from "@/lib/purchase-costing";
 
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
 export const orderSchema = z.object({
   supplierId: z.string().uuid(), orderDate: dateStr.optional(), expectedDate: dateStr.nullish(), currency: z.enum(["USD", "CDF"]).default("USD"), notes: z.string().nullish(),
+  ancillaryCosts: z.number().min(0).default(0),
   items: z.array(z.object({ productId: z.string().uuid(), qty: z.number().positive(), unitPrice: z.number().min(0) })).min(1, "Ajoutez au moins une ligne"),
 });
 export async function createOrder(ctx: Ctx, i: z.infer<typeof orderSchema>) {
@@ -22,13 +24,14 @@ export async function createOrder(ctx: Ctx, i: z.infer<typeof orderSchema>) {
     const found = await tx.select({ id: products.id }).from(products).where(and(eq(products.tenantId, ctx.tenantId), sql`${products.id} in ${pids}`));
     if (found.length !== new Set(pids).size) throw badRequest("Produit introuvable dans la commande.");
     const number = await nextNumber(tx, ctx.tenantId, "po", "BC");
-    const total = round2(i.items.reduce((t, x) => t + x.qty * x.unitPrice, 0));
+    const itemTotal = i.items.reduce((t, x) => t + x.qty * x.unitPrice, 0);
+    const total = round2(itemTotal + i.ancillaryCosts);
     const [o] = await tx.insert(purchaseOrders).values({
       tenantId: ctx.tenantId, number, supplierId: i.supplierId, orderDate: i.orderDate ?? today(), expectedDate: i.expectedDate ?? null, currency: i.currency,
-      fxRate: String(await fxFor(tx, ctx.tenantId, i.currency)), total: String(total), notes: i.notes ?? null, createdBy: ctx.userId,
+      fxRate: String(await fxFor(tx, ctx.tenantId, i.currency)), total: String(total), ancillaryCosts: String(i.ancillaryCosts), notes: i.notes ?? null, createdBy: ctx.userId,
     }).returning();
     await tx.insert(purchaseOrderItems).values(i.items.map((x) => ({ tenantId: ctx.tenantId, orderId: o.id, productId: x.productId, qty: String(x.qty), unitPrice: String(x.unitPrice) })));
-    await audit(tx, ctx, "create", "purchase_order", o.id, { number, total });
+    await audit(tx, ctx, "create", "purchase_order", o.id, { number, itemTotal: round2(itemTotal), ancillaryCosts: i.ancillaryCosts, total });
     return o;
   });
 }
@@ -47,7 +50,7 @@ export async function getOrder(ctx: Ctx, id: string) {
     const [o] = await tx.select().from(purchaseOrders).where(and(eq(purchaseOrders.id, id), eq(purchaseOrders.tenantId, ctx.tenantId)));
     if (!o) throw notFound("Commande introuvable");
     const items = await tx.execute(sql`select i.id, i.product_id, i.qty, i.unit_price, i.received_qty, p.name as product_name, p.unit, p.kind from purchase_order_items i join products p on p.id = i.product_id where i.order_id = ${id} order by p.name`);
-    const receipts = await tx.execute(sql`select id, number, receipt_date, delivery_ref from purchase_receipts where order_id = ${id} order by created_at`);
+    const receipts = await tx.execute(sql`select id, number, receipt_date, delivery_ref, ancillary_costs from purchase_receipts where order_id = ${id} order by created_at`);
     const invoices = await tx.execute(sql`select id, number, total, paid, status, due_date, currency from supplier_invoices where order_id = ${id} order by created_at`);
     const [s] = await tx.select().from(suppliers).where(eq(suppliers.id, o.supplierId));
     return { order: o, supplier: s, items: items.rows, receipts: receipts.rows, invoices: invoices.rows };
@@ -87,7 +90,13 @@ export const receiveSchema = z.object({
   receiptDate: dateStr.optional(), locationId: z.string().uuid().optional(), deliveryRef: z.string().nullish(), notes: z.string().nullish(), supplierInvoiceRef: z.string().nullish(),
   items: z.array(z.object({
     orderItemId: z.string().uuid(), qty: z.number().positive(), supplierLotRef: z.string().nullish(), expiryDate: dateStr.nullish(), unitPrice: z.number().min(0).optional(),
-  })).min(1),
+  })).min(1).superRefine((lines, ctx) => {
+    const seen = new Set<string>();
+    lines.forEach((line, index) => {
+      if (seen.has(line.orderItemId)) ctx.addIssue({ code: "custom", path: [index, "orderItemId"], message: "Une ligne de commande ne peut apparaître qu'une fois par réception." });
+      seen.add(line.orderItemId);
+    });
+  }),
   paidNow: z.object({ accountId: z.string().uuid(), amount: z.number().positive(), method: z.string().optional() }).optional(),
   idempotencyKey: z.string().optional(),
 });
@@ -110,7 +119,12 @@ export async function receiveOrder(ctx: Ctx, orderId: string, i: z.infer<typeof 
       tenantId: ctx.tenantId, number, orderId, supplierId: o.supplierId, receiptDate: date, locationId: location.id, deliveryRef: i.deliveryRef ?? null, notes: i.notes ?? null, createdBy: ctx.userId,
     }).returning();
     let invoiceTotal = 0;
+    let receiptAncillaryCosts = 0;
     const debitByAccount = new Map<string, number>();
+    const baseValue = oItems.reduce((sum, item) => sum + num(item.qty) * num(item.unitPrice), 0);
+    const allocationWeights = oItems.map((item) => baseValue > 0 ? num(item.qty) * num(item.unitPrice) : num(item.qty));
+    const plannedFees = allocateMoneyByWeights(num(o.ancillaryCosts), allocationWeights);
+    const feePlanByItem = new Map(oItems.map((item, index) => [item.id, plannedFees[index]]));
     for (const line of i.items) {
       const oi = oItems.find((x) => x.id === line.orderItemId);
       if (!oi) throw badRequest("Ligne de commande inconnue.");
@@ -118,22 +132,34 @@ export async function receiveOrder(ctx: Ctx, orderId: string, i: z.infer<typeof 
       if (line.qty > remaining + 0.0005) throw badRequest(`Quantité reçue (${line.qty}) supérieure au reste à recevoir (${remaining}).`);
       const prod = prods.find((p) => p.id === oi.productId)!;
       const price = line.unitPrice ?? num(oi.unitPrice);
-      const unitCostUsd = Math.round((price / fx + Number.EPSILON) * 10000) / 10000;
+      const fee = allocateReceiptShare({
+        lineTotalCost: feePlanByItem.get(oi.id) ?? 0,
+        alreadyAllocated: num(oi.ancillaryCostAllocated),
+        orderedQty: num(oi.qty),
+        receivedBefore: num(oi.receivedQty),
+        receivingQty: line.qty,
+      });
+      const feePerUnitUsd = line.qty > 0 ? fee / fx / line.qty : 0;
+      const unitCostUsd = Math.round(((price / fx) + feePerUnitUsd + Number.EPSILON) * 10000) / 10000;
       const lot = await createLot(tx, ctx, {
         productId: prod.id, kind: "supplier", qty: line.qty, unitCost: unitCostUsd, supplierId: o.supplierId, supplierLotRef: line.supplierLotRef ?? null,
         receiptId: rc.id, receivedAt: date, expiryDate: line.expiryDate ?? null, qualityStatus: "approved",
       });
       await recordMovement(tx, ctx, { productId: prod.id, lotId: lot.id, locationId: location.id, qty: line.qty, type: "receipt", unitCost: unitCostUsd, sourceType: "purchase_receipt", sourceId: rc.id, date });
-      await tx.insert(purchaseReceiptItems).values({ tenantId: ctx.tenantId, receiptId: rc.id, orderItemId: oi.id, productId: prod.id, lotId: lot.id, qty: String(line.qty), unitPrice: String(price) });
-      await tx.update(purchaseOrderItems).set({ receivedQty: String(round3(num(oi.receivedQty) + line.qty)) }).where(eq(purchaseOrderItems.id, oi.id));
+      await tx.insert(purchaseReceiptItems).values({ tenantId: ctx.tenantId, receiptId: rc.id, orderItemId: oi.id, productId: prod.id, lotId: lot.id, qty: String(line.qty), unitPrice: String(price), ancillaryCost: String(fee) });
+      await tx.update(purchaseOrderItems).set({ receivedQty: String(round3(num(oi.receivedQty) + line.qty)), ancillaryCostAllocated: String(round2(num(oi.ancillaryCostAllocated) + fee)) }).where(eq(purchaseOrderItems.id, oi.id));
       oi.receivedQty = String(round3(num(oi.receivedQty) + line.qty));
+      oi.ancillaryCostAllocated = String(round2(num(oi.ancillaryCostAllocated) + fee));
       await tx.insert(supplierPriceHistory).values({ tenantId: ctx.tenantId, supplierId: o.supplierId, productId: prod.id, price: String(price), currency: o.currency, fxRate: String(fx), priceDate: date, receiptId: rc.id });
       await tx.update(products).set({ purchasePrice: String(unitCostUsd) }).where(eq(products.id, prod.id));
-      invoiceTotal += line.qty * price;
+      invoiceTotal += line.qty * price + fee;
+      receiptAncillaryCosts += fee;
       const acct = stockAccount(prod.kind);
-      debitByAccount.set(acct, round2((debitByAccount.get(acct) ?? 0) + toUsd(line.qty * price, fx)));
+      debitByAccount.set(acct, round2((debitByAccount.get(acct) ?? 0) + toUsd(line.qty * price + fee, fx)));
     }
     invoiceTotal = round2(invoiceTotal);
+    receiptAncillaryCosts = round2(receiptAncillaryCosts);
+    await tx.update(purchaseReceipts).set({ ancillaryCosts: String(receiptAncillaryCosts) }).where(eq(purchaseReceipts.id, rc.id));
     const full = oItems.every((x) => num(x.receivedQty) >= num(x.qty) - 0.0005);
     await tx.update(purchaseOrders).set({ status: full ? "received" : "partially_received" }).where(eq(purchaseOrders.id, orderId));
     // Dette fournisseur : facture créée automatiquement à la réception
@@ -149,9 +175,9 @@ export async function receiveOrder(ctx: Ctx, orderId: string, i: z.infer<typeof 
       lines: [...[...debitByAccount].map(([account, debit]) => ({ account, debit })), { account: "401", credit: totalUsd }],
     });
     if (i.paidNow) await payInvoiceTx(tx, ctx, inv.id, i.paidNow);
-    await audit(tx, ctx, "receive", "purchase_order", orderId, { receipt: number, total: invoiceTotal });
+    await audit(tx, ctx, "receive", "purchase_order", orderId, { receipt: number, ancillaryCosts: receiptAncillaryCosts, total: invoiceTotal });
     await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "po.receive", i.idempotencyKey, rc.id);
-    return { receiptId: rc.id, number, invoiceId: inv.id, invoiceNumber: invNumber, invoiceTotal };
+    return { receiptId: rc.id, number, invoiceId: inv.id, invoiceNumber: invNumber, invoiceTotal, ancillaryCosts: receiptAncillaryCosts };
   });
 }
 

@@ -5,22 +5,23 @@ import { api, newKey, useApi, useCan, useToast } from "@/lib/client";
 import { Button, Card, ConfirmDialog, DataTable, ErrorBox, Field, FormModal, Modal, PageHeader, Spinner, StatusBadge, Tabs, inputCls } from "@/components/ui";
 import { fmtDate, fmtMoney, fmtNum } from "@/lib/format";
 
-type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type R = Record<string, any>;
 
 function NewOrder({ open, onClose, done }: { open: boolean; onClose: () => void; done: () => void }) {
   const toast = useToast();
   const suppliers = useApi<R[]>("/suppliers"); const products = useApi<R[]>("/products");
-  const [supplierId, setSupplierId] = useState(""); const [currency, setCurrency] = useState("USD"); const [expected, setExpected] = useState("");
+  const [supplierId, setSupplierId] = useState(""); const [currency, setCurrency] = useState("USD"); const [expected, setExpected] = useState(""); const [ancillaryCosts, setAncillaryCosts] = useState("");
   const [lines, setLines] = useState([{ productId: "", qty: "", unitPrice: "" }]);
   const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
   const buyable = (products.data ?? []).filter((p) => p.kind !== "finished" || true);
   const set = (i: number, p: Record<string, string>) => setLines(lines.map((l, j) => (j === i ? { ...l, ...p } : l)));
-  const total = lines.reduce((s, l) => s + Number(l.qty) * Number(l.unitPrice), 0);
+  const itemTotal = lines.reduce((s, l) => s + Number(l.qty) * Number(l.unitPrice), 0);
+  const total = itemTotal + Number(ancillaryCosts || 0);
   const submit = async () => {
     setBusy(true); setErr("");
     try {
-      await api("/purchase-orders", { body: { supplierId, currency, expectedDate: expected || undefined, items: lines.filter((l) => l.productId).map((l) => ({ productId: l.productId, qty: Number(l.qty), unitPrice: Number(l.unitPrice) })) } });
-      toast("Bon de commande créé"); onClose(); done(); setLines([{ productId: "", qty: "", unitPrice: "" }]);
+      await api("/purchase-orders", { body: { supplierId, currency, expectedDate: expected || undefined, ancillaryCosts: Number(ancillaryCosts || 0), items: lines.filter((l) => l.productId).map((l) => ({ productId: l.productId, qty: Number(l.qty), unitPrice: Number(l.unitPrice) })) } });
+      toast("Bon de commande créé"); onClose(); done(); setLines([{ productId: "", qty: "", unitPrice: "" }]); setAncillaryCosts("");
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
   return (
@@ -30,6 +31,7 @@ function NewOrder({ open, onClose, done }: { open: boolean; onClose: () => void;
         <Field label="Devise"><select className={inputCls} value={currency} onChange={(e) => setCurrency(e.target.value)}><option>USD</option><option>CDF</option></select></Field>
         <Field label="Livraison prévue"><input type="date" className={inputCls} value={expected} onChange={(e) => setExpected(e.target.value)} /></Field>
       </div>
+      <div className="mt-3 max-w-sm"><Field label={`Frais annexes inclus dans la facture (${currency})`}><input type="number" min="0" step="0.01" className={inputCls} value={ancillaryCosts} onChange={(e) => setAncillaryCosts(e.target.value)} /></Field><p className="mt-1 text-xs text-slate-500">Répartis au prorata de la valeur des articles, puis ajoutés au coût des lots et au montant dû au fournisseur.</p></div>
       <div className="mt-4 space-y-2">
         {lines.map((l, i) => (
           <div key={i} className="grid grid-cols-12 items-end gap-2">
@@ -39,7 +41,7 @@ function NewOrder({ open, onClose, done }: { open: boolean; onClose: () => void;
             <div className="col-span-2 sm:col-span-1"><Button variant="ghost" size="sm" onClick={() => setLines(lines.length > 1 ? lines.filter((_, j) => j !== i) : lines)} aria-label="Supprimer"><Trash2 className="h-4 w-4" /></Button></div>
           </div>))}
         <Button variant="secondary" size="sm" onClick={() => setLines([...lines, { productId: "", qty: "", unitPrice: "" }])}><Plus className="h-4 w-4" />Ajouter une ligne</Button>
-        <p className="text-right text-sm font-semibold">Total : {fmtMoney(total, currency)}</p>
+        <div className="text-right text-sm"><p>Sous-total articles : {fmtMoney(itemTotal, currency)}</p><p>Frais annexes : {fmtMoney(Number(ancillaryCosts || 0), currency)}</p><p className="font-semibold">Total : {fmtMoney(total, currency)}</p></div>
       </div>
       {err && <ErrorBox message={err} />}
     </Modal>
@@ -68,7 +70,7 @@ function OrderDetail({ id, onClose, done }: { id: string | null; onClose: () => 
     <Modal open={!!id} onClose={onClose} wide title={o ? `Bon de commande ${o.number}` : "Bon de commande"}>
       {!data ? <Spinner /> : (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-sm"><span>Fournisseur : <b>{data.supplier.name}</b> · {fmtDate(o.orderDate)} · Total <b>{fmtMoney(o.total, o.currency)}</b></span><StatusBadge status={o.status} /></div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm"><span>Fournisseur : <b>{data.supplier.name}</b> · {fmtDate(o.orderDate)} · Total <b>{fmtMoney(o.total, o.currency)}</b> (frais annexes : {fmtMoney(o.ancillaryCosts, o.currency)})</span><StatusBadge status={o.status} /></div>
           <DataTable<R> rows={data.items} columns={[
             { key: "product_name", label: "Produit" }, { key: "qty", label: "Commandé", align: "right", render: (i) => `${fmtNum(i.qty)} ${i.unit}` }, { key: "received_qty", label: "Reçu", align: "right", render: (i) => fmtNum(i.received_qty) },
             { key: "unit_price", label: "Prix unit.", align: "right", render: (i) => fmtMoney(i.unit_price, o.currency) },
@@ -88,7 +90,7 @@ function OrderDetail({ id, onClose, done }: { id: string | null; onClose: () => 
                 {o.status === "ordered" && <Button variant="danger" onClick={() => setCancel(true)}><Ban className="h-4 w-4" />Annuler la commande</Button>}</div>
             </div>)}
           {err && <ErrorBox message={err} />}
-          {(data.receipts as R[]).length > 0 && <Card title="Réceptions et factures"><ul className="space-y-1 text-sm">{(data.receipts as R[]).map((r) => <li key={r.id}>Réception {r.number} du {fmtDate(r.receipt_date)} {r.delivery_ref ? `(BL ${r.delivery_ref})` : ""}</li>)}{(data.invoices as R[]).map((r) => <li key={r.id}>Facture {r.number} — {fmtMoney(r.total, r.currency)} <StatusBadge status={r.status} /></li>)}</ul></Card>}
+          {(data.receipts as R[]).length > 0 && <Card title="Réceptions et factures"><ul className="space-y-1 text-sm">{(data.receipts as R[]).map((r) => <li key={r.id}>Réception {r.number} du {fmtDate(r.receipt_date)} · frais affectés {fmtMoney(r.ancillary_costs, o.currency)} {r.delivery_ref ? `(BL ${r.delivery_ref})` : ""}</li>)}{(data.invoices as R[]).map((r) => <li key={r.id}>Facture {r.number} — {fmtMoney(r.total, r.currency)} <StatusBadge status={r.status} /></li>)}</ul></Card>}
           <ConfirmDialog open={cancel} onClose={() => setCancel(false)} danger title="Annuler le bon de commande" reasonLabel="Motif" onConfirm={async (reason) => { await api(`/purchase-orders/${id}/cancel`, { body: { reason } }); toast("Commande annulée"); reload(); done(); }} />
         </div>)}
     </Modal>

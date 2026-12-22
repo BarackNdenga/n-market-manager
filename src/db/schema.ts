@@ -331,6 +331,7 @@ export const purchaseOrders = pgTable("purchase_orders", {
   fxRate: fx(),
   status: text("status").notNull().default("ordered"), // ordered | partially_received | received | cancelled
   total: money("total"),
+  ancillaryCosts: money("ancillary_costs"),
   notes: text("notes"),
   createdBy: uuid("created_by"),
   createdAt: created(),
@@ -343,6 +344,7 @@ export const purchaseOrderItems = pgTable("purchase_order_items", {
   qty: qty("qty"),
   unitPrice: cost4("unit_price"),
   receivedQty: qty("received_qty"),
+  ancillaryCostAllocated: money("ancillary_cost_allocated"),
 });
 export const purchaseReceipts = pgTable("purchase_receipts", {
   id: pk(), tenantId: tid(),
@@ -353,6 +355,7 @@ export const purchaseReceipts = pgTable("purchase_receipts", {
   receiptDate: date("receipt_date", { mode: "string" }).notNull(),
   locationId: uuid("location_id").notNull().references(() => locations.id),
   deliveryRef: text("delivery_ref"),
+  ancillaryCosts: money("ancillary_costs"),
   notes: text("notes"),
   createdBy: uuid("created_by"),
   createdAt: created(),
@@ -366,6 +369,7 @@ export const purchaseReceiptItems = pgTable("purchase_receipt_items", {
   lotId: uuid("lot_id").notNull().references(() => lots.id),
   qty: qty("qty"),
   unitPrice: cost4("unit_price"),
+  ancillaryCost: money("ancillary_cost"),
 });
 export const supplierInvoices = pgTable("supplier_invoices", {
   id: pk(), tenantId: tid(),
