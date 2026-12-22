@@ -10,12 +10,13 @@ import { audit, badRequest, claimIdempotency, conflict, lockProducts, nextNumber
 import { postEntry, reverseSourceEntries, stockAccount } from "./accounting";
 import { cancelPaymentRecord, fxFor, getAccount, recordPayment } from "./finance";
 import { allocate, getMainLocation, getPosLocation, recordMovement } from "./stock";
+import { getMarketerById, getMarketerForUser, getMarketerLocation } from "./marketers";
 
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const paymentInput = z.object({ accountId: z.string().uuid(), amount: z.number().positive(), method: z.string().optional() });
 
 export const saleSchema = z.object({
-  customerId: z.string().uuid().nullish(), posId: z.string().uuid().nullish(), saleDate: dateStr.optional(), currency: z.enum(["USD", "CDF"]).default("USD"),
+  customerId: z.string().uuid().nullish(), posId: z.string().uuid().nullish(), marketerId: z.string().uuid().nullish(), saleDate: dateStr.optional(), currency: z.enum(["USD", "CDF"]).default("USD"),
   mode: z.enum(["sale", "order"]).default("sale"), notes: z.string().nullish(), discount: z.number().min(0).default(0),
   items: z.array(z.object({ productId: z.string().uuid(), qty: z.number().positive(), unitPrice: z.number().min(0), discount: z.number().min(0).default(0) })).min(1, "Ajoutez au moins un produit"),
   payment: paymentInput.optional(), idempotencyKey: z.string().optional(),
@@ -35,7 +36,10 @@ export async function createSale(ctx: Ctx, i: z.infer<typeof saleSchema>) {
       if (!c) throw notFound("Client introuvable");
       if (!c.active) throw badRequest("Ce client est désactivé.");
     }
-    const location = i.posId ? await getPosLocation(tx, ctx.tenantId, i.posId) : await getMainLocation(tx, ctx.tenantId);
+    if (i.marketerId && ctx.role !== "marketer" && !ctx.permissions.includes("marketers.manage")) throw badRequest("Vous ne pouvez pas vendre au nom de ce marketeur.");
+    const marketer = ctx.role === "marketer" ? await getMarketerForUser(tx, ctx, ctx.userId) : i.marketerId ? await getMarketerById(tx, ctx, i.marketerId) : null;
+    if (marketer && i.posId) throw badRequest("Une vente marketeur ne peut pas cibler simultanément un point de vente.");
+    const location = marketer ? await getMarketerLocation(tx, ctx, marketer.id) : i.posId ? await getPosLocation(tx, ctx.tenantId, i.posId) : await getMainLocation(tx, ctx.tenantId);
     const pids = [...new Set(i.items.map((x) => x.productId))];
     const prods = await tx.select().from(products).where(and(eq(products.tenantId, ctx.tenantId), sql`${products.id} in ${pids}`));
     if (prods.length !== pids.length) throw notFound("Produit introuvable");
@@ -55,7 +59,7 @@ export async function createSale(ctx: Ctx, i: z.infer<typeof saleSchema>) {
     const fx = await fxFor(tx, ctx.tenantId, i.currency);
     const number = await nextNumber(tx, ctx.tenantId, "sale", "VTE");
     const [s] = await tx.insert(sales).values({
-      tenantId: ctx.tenantId, number, status: "order", customerId: i.customerId ?? null, posId: i.posId ?? null, sellerId: ctx.userId, sellerName: ctx.userName,
+      tenantId: ctx.tenantId, number, status: "order", customerId: i.customerId ?? null, posId: i.posId ?? null, sellerId: marketer?.userId ?? ctx.userId, sellerName: marketer?.name ?? ctx.userName,
       locationId: location.id, saleDate: i.saleDate ?? today(), currency: i.currency, fxRate: String(fx), subtotal: String(subtotal), discountTotal: String(round2(lineDiscounts + i.discount)),
       total: String(total), balance: String(total), notes: i.notes ?? null, createdBy: ctx.userId,
     }).returning();
@@ -316,6 +320,7 @@ export async function listSales(ctx: Ctx, q: { status?: string; customerId?: str
         and (${q.from ?? null}::date is null or s.sale_date >= ${q.from ?? null}::date)
         and (${q.to ?? null}::date is null or s.sale_date <= ${q.to ?? null}::date)
         and (${q.search ?? null}::text is null or s.number ilike ${"%" + (q.search ?? "") + "%"} or s.invoice_number ilike ${"%" + (q.search ?? "") + "%"} or c.name ilike ${"%" + (q.search ?? "") + "%"})
+        and (${ctx.role === "marketer" ? ctx.userId : null}::uuid is null or s.seller_id = ${ctx.role === "marketer" ? ctx.userId : null})
       order by s.sale_date desc, s.created_at desc limit 300`);
     return r.rows;
   });
@@ -324,7 +329,7 @@ export async function listSales(ctx: Ctx, q: { status?: string; customerId?: str
 export async function getSale(ctx: Ctx, id: string) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [s] = await tx.select().from(sales).where(and(eq(sales.id, id), eq(sales.tenantId, ctx.tenantId)));
-    if (!s) throw notFound("Vente introuvable");
+    if (!s || (ctx.role === "marketer" && s.sellerId !== ctx.userId)) throw notFound("Vente introuvable");
     const items = await tx.execute(sql`
       select i.id, i.product_id, i.qty, i.unit_price, i.discount, i.line_total, i.unit_cost, i.returned_qty, p.name as product_name, p.unit, p.sku,
         coalesce((select json_agg(json_build_object('lotNumber', l.lot_number, 'qty', sl.qty, 'expiry', l.expiry_date)) from sale_item_lots sl join lots l on l.id = sl.lot_id where sl.sale_item_id = i.id), '[]') as lots

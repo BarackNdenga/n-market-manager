@@ -18,6 +18,7 @@ import * as trace from "@/server/modules/traceability";
 import * as training from "@/server/modules/training";
 import * as reports from "@/server/modules/reports";
 import * as tax from "@/server/modules/tax";
+import * as marketers from "@/server/modules/marketers";
 import * as exp from "@/server/modules/exports";
 import { db } from "@/db";
 import { users } from "@/db/schema";
@@ -178,8 +179,14 @@ route.patch("/pos/:id", { summary: "Modifier un point de vente", tag: "Points de
 route.get("/deliveries", { summary: "Livraisons aux points de vente", tag: "Points de vente", perm: "pos.view" }, async ({ ctx, query }) => pos.listDeliveries(ctx, { posId: qs(query, "posId") }));
 route.post("/deliveries", { summary: "Enregistrer une livraison (ou un retour) PDV", tag: "Points de vente", perm: "pos.manage", schema: pos.deliverySchema }, async ({ ctx, body }) => pos.createDelivery(ctx, body));
 
+// ───────────── Marketeurs ─────────────
+route.get("/marketers", { summary: "Stocks et performances des marketeurs", tag: "Marketeurs", perm: ["marketers.view", "marketing.view"] }, async ({ ctx }) => marketers.listMarketers(ctx));
+route.post("/marketers", { summary: "Configurer un marketeur", tag: "Marketeurs", perm: "marketers.manage", schema: marketers.marketerSchema }, async ({ ctx, body }) => marketers.createMarketer(ctx, body));
+route.post("/marketers/deliveries", { summary: "Remettre du stock à un marketeur", tag: "Marketeurs", perm: "marketers.manage", schema: marketers.deliverySchema }, async ({ ctx, body }) => marketers.deliver(ctx, body));
+route.post("/marketers/settlements", { summary: "Payer une commission marketeur", tag: "Marketeurs", perm: "marketers.manage", schema: marketers.settlementSchema }, async ({ ctx, body }) => marketers.settle(ctx, body));
+
 // ───────────── Finances ─────────────
-route.get("/finance/accounts", { summary: "Comptes de trésorerie et soldes", tag: "Finances", perm: ["finance.view", "sales.create", "purchases.manage", "training.manage"] }, async ({ ctx }) => fin.listAccounts(ctx));
+route.get("/finance/accounts", { summary: "Comptes de trésorerie et soldes", tag: "Finances", perm: ["finance.view", "sales.create", "purchases.manage", "training.manage"] }, async ({ ctx }) => ctx.role === "marketer" ? marketers.listPaymentAccounts(ctx) : fin.listAccounts(ctx));
 route.post("/finance/accounts", { summary: "Créer un compte (caisse, banque, Mobile Money)", tag: "Finances", perm: "finance.manage", schema: fin.accountSchema }, async ({ ctx, body }) => fin.createAccount(ctx, body));
 route.patch("/finance/accounts/:id", { summary: "Modifier un compte", tag: "Finances", perm: "finance.manage", schema: fin.accountUpdateSchema }, async ({ ctx, params, body }) => fin.updateAccount(ctx, params.id, body));
 route.get("/finance/transactions", { summary: "Transactions de trésorerie", tag: "Finances", perm: "finance.view" }, async ({ ctx, query }) => fin.listTransactions(ctx, { ...lim(query), accountId: qs(query, "accountId"), kind: qs(query, "kind") }));

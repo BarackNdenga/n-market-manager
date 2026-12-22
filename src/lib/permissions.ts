@@ -51,6 +51,8 @@ export const PERMISSIONS: Record<string, string> = {
   "reports.export": "Exporter PDF / Excel",
   "marketing.view": "Consulter les espaces marketing",
   "marketing.manage": "Gérer les contenus et campagnes marketing",
+  "marketers.view": "Consulter les stocks et performances des marketeurs",
+  "marketers.manage": "Gérer les remises et commissions des marketeurs",
   "users.manage": "Gérer les utilisateurs",
   "roles.manage": "Configurer les permissions",
   "settings.manage": "Modifier les paramètres de l'entreprise",
@@ -79,7 +81,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<Exclude<Role, "super_admin">, stri
     "reports.export", "tax.view",
   ],
   trainer: ["training.view", "training.manage"],
-  marketer: ["marketing.view", "marketing.manage", "products.view"],
+  marketer: ["marketing.view", "marketing.manage", "products.view", "sales.create", "sales.view"],
   stock_manager: [
     "dashboard.view", "products.view", "products.manage", "suppliers.view", "purchases.view", "purchases.manage",
     "stock.view", "stock.manage", "pos.view", "pos.manage", "traceability.view", "reports.view",

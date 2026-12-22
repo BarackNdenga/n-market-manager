@@ -19,7 +19,7 @@ export const DEFAULT_GL: [string, string, number, string][] = [
   ["401", "Fournisseurs", 4, "liability"], ["411", "Clients", 4, "asset"], ["421", "Personnel, rémunérations dues", 4, "liability"],
   ["471", "Débiteurs et créditeurs divers", 4, "asset"],
   ["521", "Banques", 5, "asset"], ["541", "Instruments de monnaie électronique (Mobile Money)", 5, "asset"], ["571", "Caisse", 5, "asset"],
-  ["602", "Achats de matières premières", 6, "expense"], ["603", "Variations des stocks de biens achetés", 6, "expense"],
+  ["602", "Achats de matières premières", 6, "expense"], ["603", "Variations des stocks de biens achetés", 6, "expense"], ["647", "Rémunérations et commissions des intermédiaires", 6, "expense"],
   ["605", "Autres achats", 6, "expense"], ["6051", "Électricité", 6, "expense"], ["6052", "Eau", 6, "expense"],
   ["608", "Achats d'emballages", 6, "expense"], ["612", "Transports", 6, "expense"], ["622", "Locations et charges locatives", 6, "expense"],
   ["624", "Entretien, réparations et maintenance", 6, "expense"], ["628", "Télécommunications", 6, "expense"],

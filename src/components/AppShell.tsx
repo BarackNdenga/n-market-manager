@@ -23,6 +23,7 @@ const NAV: { href: string; label: string; icon: ReactNode; perm: string | string
   { href: "/rentabilite", label: "Coûts & rentabilité", icon: <Calculator className="h-4 w-4" />, perm: "costing.view" },
   { href: "/tracabilite", label: "Traçabilité", icon: <QrCode className="h-4 w-4" />, perm: "traceability.view" },
   { href: "/points-de-vente", label: "Points de vente", icon: <Store className="h-4 w-4" />, perm: "pos.view" },
+  { href: "/marketeurs", label: "Marketeurs", icon: <Users className="h-4 w-4" />, perm: ["marketers.view", "marketing.view"] },
   { href: "/finances", label: "Finances & caisse", icon: <Wallet className="h-4 w-4" />, perm: "finance.view" },
   { href: "/comptabilite", label: "Comptabilité", icon: <Landmark className="h-4 w-4" />, perm: "accounting.view" },
   { href: "/fiscalite", label: "Fiscalité", icon: <ClipboardList className="h-4 w-4" />, perm: "tax.view" },

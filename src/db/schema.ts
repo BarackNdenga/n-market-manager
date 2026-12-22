@@ -157,7 +157,54 @@ export const locations = pgTable("locations", {
   name: text("name").notNull(),
   type: text("type").notNull(), // warehouse | pos
   posId: uuid("pos_id").references(() => pointsOfSale.id),
+  marketerId: uuid("marketer_id"),
   active: boolean("active").notNull().default(true),
+});
+
+export const marketers = pgTable("marketers", {
+  id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  userId: uuid("user_id").notNull().references(() => users.id),
+  name: text("name").notNull(),
+  commissionType: text("commission_type").notNull().default("percentage"), // percentage | fixed_unit | base_price_gap
+  commissionValue: numeric("commission_value", { precision: 18, scale: 4 }).notNull().default("0"),
+  basePrice: numeric("base_price", { precision: 18, scale: 4 }).notNull().default("0"),
+  stockLimit: money("stock_limit"),
+  active: boolean("active").notNull().default(true),
+  createdAt: created(),
+}, (t) => [uniqueIndex("marketers_user").on(t.tenantId, t.workspaceId, t.userId)]);
+
+export const marketerDeliveries = pgTable("marketer_deliveries", {
+  id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  number: text("number").notNull(),
+  marketerId: uuid("marketer_id").notNull().references(() => marketers.id),
+  deliveryDate: date("delivery_date", { mode: "string" }).notNull(),
+  notes: text("notes"),
+  createdBy: uuid("created_by"),
+  createdAt: created(),
+}, (t) => [uniqueIndex("marketer_delivery_number").on(t.tenantId, t.workspaceId, t.number)]);
+
+export const marketerDeliveryItems = pgTable("marketer_delivery_items", {
+  id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  deliveryId: uuid("delivery_id").notNull().references(() => marketerDeliveries.id),
+  productId: uuid("product_id").notNull().references(() => products.id),
+  lotId: uuid("lot_id").notNull().references(() => lots.id),
+  qty: qty("qty"),
+  unitCost: cost4("unit_cost"),
+});
+
+export const marketerSettlements = pgTable("marketer_settlements", {
+  id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  marketerId: uuid("marketer_id").notNull().references(() => marketers.id),
+  accountId: uuid("account_id").notNull().references(() => accounts.id),
+  amount: money("amount"),
+  settlementDate: date("settlement_date", { mode: "string" }).notNull(),
+  notes: text("notes"),
+  createdBy: uuid("created_by"),
+  createdAt: created(),
 });
 
 export const products = pgTable("products", {
