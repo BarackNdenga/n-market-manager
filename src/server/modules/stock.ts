@@ -90,6 +90,13 @@ export async function recordMovement(tx: Tx, ctx: Ctx, m: {
   productId: string; lotId: string; locationId: string; qty: number; type: string; unitCost: number;
   sourceType?: string; sourceId?: string; groupId?: string; reason?: string; date?: string;
 }) {
+  const [lot] = await tx.select({ productId: lots.productId }).from(lots)
+    .where(and(eq(lots.id, m.lotId), eq(lots.tenantId, ctx.tenantId)));
+  if (!lot) throw notFound("Lot introuvable");
+  if (lot.productId !== m.productId) throw badRequest("Le lot sélectionné n’appartient pas au produit indiqué.");
+  const [location] = await tx.select({ id: locations.id }).from(locations)
+    .where(and(eq(locations.id, m.locationId), eq(locations.tenantId, ctx.tenantId)));
+  if (!location) throw notFound("Emplacement de stock introuvable");
   const q = round3(m.qty);
   if (q === 0) throw badRequest("Quantité nulle.");
   if (q < 0) {
@@ -251,10 +258,12 @@ export async function adjustStock(ctx: Ctx, i: z.infer<typeof adjustSchema>) {
 
 export const transferSchema = z.object({
   productId: z.string().uuid(), fromLocationId: z.string().uuid(), toLocationId: z.string().uuid(),
-  qty: z.number().positive(), lotId: z.string().uuid().optional(),
+  qty: z.number().positive(), lotId: z.string().uuid().optional(), idempotencyKey: z.string().uuid(),
 });
 export async function transferStock(ctx: Ctx, i: z.infer<typeof transferSchema>) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "stock.transfer", i.idempotencyKey);
+    if (idem.replay) return { ok: true, replay: true, id: idem.resultId };
     await lockProducts(tx, ctx.tenantId, [i.productId]);
     const [to] = await tx.select().from(locations).where(and(eq(locations.id, i.toLocationId), eq(locations.tenantId, ctx.tenantId)));
     const [from] = await tx.select().from(locations).where(and(eq(locations.id, i.fromLocationId), eq(locations.tenantId, ctx.tenantId)));
@@ -262,17 +271,29 @@ export async function transferStock(ctx: Ctx, i: z.infer<typeof transferSchema>)
     const id = crypto.randomUUID();
     const allocs = await moveBetween(tx, ctx, { ...i, typeOut: "transfer_out", typeIn: "transfer_in", sourceType: "transfer", sourceId: id, sellableOnly: to.type === "pos" });
     await audit(tx, ctx, "transfer", "stock", i.productId, { from: from.name, to: to.name, qty: i.qty });
-    return { ok: true, allocs };
+    await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "stock.transfer", i.idempotencyKey, id);
+    return { ok: true, id, allocs };
   });
 }
 
 export const inventorySchema = z.object({
   locationId: z.string().uuid(), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), notes: z.string().optional(),
   lines: z.array(z.object({ productId: z.string().uuid(), lotId: z.string().uuid(), countedQty: z.number().min(0) })).min(1),
+  idempotencyKey: z.string().uuid(),
 });
 export async function recordInventory(ctx: Ctx, i: z.infer<typeof inventorySchema>) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "stock.inventory", i.idempotencyKey);
+    if (idem.replay) {
+      const [existing] = idem.resultId
+        ? await tx.select({ id: inventories.id, number: inventories.number }).from(inventories).where(eq(inventories.id, idem.resultId))
+        : [];
+      return { id: existing?.id ?? idem.resultId, number: existing?.number, replay: true, netValue: 0 };
+    }
     await lockProducts(tx, ctx.tenantId, i.lines.map((l) => l.productId));
+    const [location] = await tx.select({ id: locations.id }).from(locations)
+      .where(and(eq(locations.id, i.locationId), eq(locations.tenantId, ctx.tenantId)));
+    if (!location) throw notFound("Emplacement de stock introuvable");
     const number = await nextNumber(tx, ctx.tenantId, "inventory", "INV");
     const date = i.date ?? today();
     const [inv] = await tx.insert(inventories).values({ tenantId: ctx.tenantId, number, locationId: i.locationId, inventoryDate: date, notes: i.notes ?? null, createdBy: ctx.userId }).returning();
@@ -281,6 +302,7 @@ export async function recordInventory(ctx: Ctx, i: z.infer<typeof inventorySchem
       const prod = await getProduct(tx, ctx.tenantId, l.productId);
       const [lot] = await tx.select().from(lots).where(and(eq(lots.id, l.lotId), eq(lots.tenantId, ctx.tenantId)));
       if (!lot) throw notFound("Lot introuvable");
+      if (lot.productId !== l.productId) throw badRequest("Le lot sélectionné n’appartient pas au produit indiqué.");
       const sys = await lotBalanceAt(tx, ctx.tenantId, l.lotId, i.locationId);
       const diff = round3(l.countedQty - sys);
       await tx.insert(inventoryItems).values({ tenantId: ctx.tenantId, inventoryId: inv.id, productId: l.productId, lotId: l.lotId, systemQty: String(sys), countedQty: String(l.countedQty), diff: String(diff) });
@@ -295,6 +317,7 @@ export async function recordInventory(ctx: Ctx, i: z.infer<typeof inventorySchem
       }
     }
     await audit(tx, ctx, "create", "inventory", inv.id, { number, lines: i.lines.length });
+    await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "stock.inventory", i.idempotencyKey, inv.id);
     return { id: inv.id, number, netValue: round2(netValue) };
   });
 }
@@ -305,6 +328,7 @@ export async function setLotQuality(ctx: Ctx, lotId: string, i: z.infer<typeof l
     const [lot] = await tx.select().from(lots).where(and(eq(lots.id, lotId), eq(lots.tenantId, ctx.tenantId)));
     if (!lot) throw notFound("Lot introuvable");
     if (lot.kind === "production" && lot.qualityStatus === "pending") throw badRequest("Un lot de production se valide via le contrôle qualité de la production.");
+    if (lot.qualityStatus === "rejected" && i.status === "approved") throw badRequest("Un lot rejeté ne peut pas être réactivé. Créez un nouveau lot après traitement qualité.");
     await tx.update(lots).set({ qualityStatus: i.status }).where(eq(lots.id, lotId));
     await audit(tx, ctx, "quality", "lot", lotId, { from: lot.qualityStatus, to: i.status, reason: i.reason });
     return { ok: true };

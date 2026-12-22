@@ -77,6 +77,25 @@ describe("2. Achats, stock, dette fournisseur", () => {
     const acct = (await fin.listAccounts(A.ctx)).find((a) => a.id === ids.cash)!;
     expect(acct.balance).toBe(400);
   });
+  it("un retry de transfert ou d’inventaire ne duplique aucun mouvement", async () => {
+    const warehouse = (await stock.listLocations(A.ctx)).find((l) => l.type === "warehouse")!;
+    const posRecord = await master.createPos(A.ctx, master.posSchema.parse({ name: `PDV ${Date.now()}` }));
+    const destination = (await stock.listLocations(A.ctx)).find((l) => l.posId === posRecord.id)!;
+    const transferInput = stock.transferSchema.parse({ productId: ids.sugar, fromLocationId: warehouse.id, toLocationId: destination.id, qty: 2, idempotencyKey: crypto.randomUUID() });
+    const first = await stock.transferStock(A.ctx, transferInput);
+    const retry = await stock.transferStock(A.ctx, transferInput);
+    expect(retry.replay).toBe(true);
+    expect(retry.id).toBe(first.id);
+    await stock.transferStock(A.ctx, stock.transferSchema.parse({ productId: ids.sugar, fromLocationId: destination.id, toLocationId: warehouse.id, qty: 2, idempotencyKey: crypto.randomUUID() }));
+    const beforeInventory = (await levels(A.ctx)).Sucre.totalQty;
+    const sugarLot = (await stock.lotsList(A.ctx, { productId: ids.sugar, withStockOnly: true }))[0];
+    const inventoryInput = stock.inventorySchema.parse({ locationId: warehouse.id, lines: [{ productId: ids.sugar, lotId: sugarLot.id, countedQty: 100 }], idempotencyKey: crypto.randomUUID() });
+    const inv = await stock.recordInventory(A.ctx, inventoryInput);
+    const invRetry = await stock.recordInventory(A.ctx, inventoryInput);
+    expect(invRetry.replay).toBe(true);
+    expect(invRetry.id).toBe(inv.id);
+    expect((await levels(A.ctx)).Sucre.totalQty).toBe(beforeInventory);
+  });
 });
 
 describe("3. Production, coût, qualité", () => {
@@ -109,9 +128,14 @@ describe("3. Production, coût, qualité", () => {
     await prod.controlProduction(A.ctx, p.id, prod.controlSchema.parse({ decision: "reject", rejectionReason: "pH hors limite", checks: [] }));
     const lots = await stock.lotsList(A.ctx, { status: "rejected" });
     expect(lots.some((l) => l.id === r.lotId)).toBe(true);
+    await expect(stock.setLotQuality(A.ctx, r.lotId!, { status: "approved", reason: "Tentative de réactivation" })).rejects.toThrow(/ne peut pas être réactivé/);
     const lv = await levels(A.ctx);
     expect(lv["Confiture"].totalQty).toBe(145); // en stock mais non vendable
     await expect(sales.createSale(A.ctx, sales.saleSchema.parse({ items: [{ productId: ids.jam, qty: 100, unitPrice: 3 }], payment: { accountId: ids.cash, amount: 300 } }))).rejects.toThrow(/Stock insuffisant/);
+  });
+  it("refuse d’écrire un lot dans le stock d’un autre produit", async () => {
+    const warehouse = (await stock.listLocations(A.ctx)).find((l) => l.type === "warehouse")!;
+    await expect(stock.adjustStock(A.ctx, stock.adjustSchema.parse({ type: "loss", productId: ids.sugar, lotId: ids.jamLot, locationId: warehouse.id, qty: 1, reason: "Test de cohérence lot-produit" }))).rejects.toThrow(/n’appartient pas au produit/);
   });
 });
 
@@ -149,7 +173,10 @@ describe("4. Ventes, paiements, créances", () => {
 
 describe("5. Dépenses et trésorerie", () => {
   it("dépense validée diminue la trésorerie ; transfert interne n'est ni recette ni dépense — tests 11, 12", async () => {
-    await fin.createExpense(A.ctx, fin.expenseSchema.parse({ category: "transport", description: "Livraison", amount: 20, accountId: ids.cash }));
+    const expense = await fin.createExpense(A.ctx, fin.expenseSchema.parse({ category: "transport", description: "Livraison", amount: 20, accountId: ids.cash }));
+    const filtered = await fin.listExpenses(A.ctx, { category: "transport", accountId: ids.cash, status: "validated", createdBy: A.ctx.userId });
+    expect(filtered.some((e) => e.id === expense.id)).toBe(true);
+    expect((await fin.listExpenses(A.ctx, { accountId: ids.cash, status: "cancelled" })).some((e) => e.id === expense.id)).toBe(false);
     expect((await fin.listAccounts(A.ctx)).find((a) => a.id === ids.cash)!.balance).toBe(410); // 500 −100 +12 +18 −20
     ids.bank = (await fin.createAccount(A.ctx, fin.accountSchema.parse({ name: "Banque test", type: "bank", currency: "USD" }))).id;
     const before = await withTenant(A.tenantId, A.workspaceId, (tx) => reports.periodResult(tx, A.tenantId, "2000-01-01", today()));

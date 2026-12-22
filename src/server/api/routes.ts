@@ -190,7 +190,9 @@ route.get("/finance/accounts", { summary: "Comptes de trésorerie et soldes", ta
 route.post("/finance/accounts", { summary: "Créer un compte (caisse, banque, Mobile Money)", tag: "Finances", perm: "finance.manage", schema: fin.accountSchema }, async ({ ctx, body }) => fin.createAccount(ctx, body));
 route.patch("/finance/accounts/:id", { summary: "Modifier un compte", tag: "Finances", perm: "finance.manage", schema: fin.accountUpdateSchema }, async ({ ctx, params, body }) => fin.updateAccount(ctx, params.id, body));
 route.get("/finance/transactions", { summary: "Transactions de trésorerie", tag: "Finances", perm: "finance.view" }, async ({ ctx, query }) => fin.listTransactions(ctx, { ...lim(query), accountId: qs(query, "accountId"), kind: qs(query, "kind") }));
-route.get("/finance/expenses", { summary: "Dépenses", tag: "Finances", perm: "finance.view" }, async ({ ctx, query }) => fin.listExpenses(ctx, { ...lim(query), category: qs(query, "category") }));
+route.get("/finance/expenses", { summary: "Dépenses", tag: "Finances", perm: "finance.view" }, async ({ ctx, query }) => fin.listExpenses(ctx, {
+  ...lim(query), category: qs(query, "category"), accountId: qs(query, "accountId"), status: qs(query, "status"), createdBy: qs(query, "createdBy"),
+}));
 route.post("/finance/expenses", { summary: "Enregistrer une dépense", tag: "Finances", perm: "finance.manage", schema: fin.expenseSchema }, async ({ ctx, body }) => fin.createExpense(ctx, body));
 route.post("/finance/expenses/:id/cancel", { summary: "Annuler une dépense (contre-passation)", tag: "Finances", perm: "finance.manage", schema: fin.cancelSchema }, async ({ ctx, params, body }) => fin.cancelExpense(ctx, params.id, body.reason));
 route.post("/finance/income", { summary: "Enregistrer une recette", tag: "Finances", perm: "finance.manage", schema: fin.incomeSchema }, async ({ ctx, body }) => fin.createIncome(ctx, body));

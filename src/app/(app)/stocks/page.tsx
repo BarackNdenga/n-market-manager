@@ -19,6 +19,8 @@ export default function StockPage() {
   const allLots = useApi<R[]>("/stock/lots?inStock=1");
   const [modal, setModal] = useState<"adjust" | "loss" | "transfer" | "inventory" | null>(null);
   const manage = can("stock.manage");
+  const [transferKey, setTransferKey] = useState("");
+  const [inventoryKey, setInventoryKey] = useState("");
   const po = (products.data ?? []).map((p) => ({ value: p.id, label: `${p.name} (${p.unit})` }));
   const lo = (locs.data ?? []).map((l) => ({ value: l.id, label: l.name }));
   const refresh = () => { levels.reload(); lots.reload(); moves.reload(); allLots.reload(); };
@@ -30,7 +32,7 @@ export default function StockPage() {
         <Button variant="secondary" onClick={() => setModal("adjust")}><SlidersHorizontal className="h-4 w-4" />Ajustement</Button>
         <Button variant="secondary" onClick={() => setModal("loss")}><MinusCircle className="h-4 w-4" />Perte</Button>
         <Button variant="secondary" onClick={() => setModal("transfer")}><ArrowLeftRight className="h-4 w-4" />Transfert</Button>
-        <Button onClick={() => setModal("inventory")}><ClipboardCheck className="h-4 w-4" />Inventaire</Button></>} />
+        <Button onClick={() => { setInventoryKey(crypto.randomUUID()); setModal("inventory"); }}><ClipboardCheck className="h-4 w-4" />Inventaire</Button></>} />
       <Tabs value={tab} onChange={setTab} tabs={[{ id: "levels", label: "Niveaux de stock" }, { id: "lots", label: "Lots et péremptions" }, { id: "moves", label: "Historique des mouvements" }]} />
       {tab === "levels" && <DataTable<R> loading={levels.loading} rows={levels.data} searchKeys={["name", "sku"]} toolbar={<Select value={kind} onChange={setKind} placeholder="Tous les types" options={Object.entries(KIND_LABELS).map(([value, label]) => ({ value, label }))} />} columns={[
         { key: "name", label: "Produit", render: (r) => <div><div className="font-medium text-navy-900">{r.name}</div><div className="text-xs text-slate-500">{r.sku} · {KIND_LABELS[r.kind]}</div></div> },
@@ -55,14 +57,14 @@ export default function StockPage() {
         onSubmit={async (v) => { await api("/stock/adjust", { body: { ...v, type: modal === "loss" ? "loss" : "adjustment", idempotencyKey: crypto.randomUUID() } }); toast("Mouvement enregistré"); refresh(); }} />
       <FormModal open={modal === "transfer"} onClose={() => setModal(null)} title="Transfert entre emplacements"
         fields={[{ name: "productId", label: "Produit", type: "select", required: true, options: po }, { name: "fromLocationId", label: "De", type: "select", required: true, options: lo }, { name: "toLocationId", label: "Vers", type: "select", required: true, options: lo }, { name: "qty", label: "Quantité", type: "number", required: true }]}
-        onSubmit={async (v) => { await api("/stock/transfer", { body: v }); toast("Transfert enregistré"); refresh(); }} />
+        onSubmit={async (v) => { const key = transferKey || crypto.randomUUID(); setTransferKey(key); await api("/stock/transfer", { body: { ...v, idempotencyKey: key } }); setTransferKey(""); toast("Transfert enregistré"); refresh(); }} />
       <Modal open={modal === "inventory"} onClose={() => setModal(null)} wide title="Inventaire (comptage par lot)" footer={<><Button variant="secondary" onClick={() => setModal(null)}>Annuler</Button><Button onClick={async () => {
         setInvErr("");
         try {
           const lines = inv.lines.filter((l) => l.counted !== "").map((l) => ({ lotId: l.lotId, productId: l.productId, countedQty: Number(l.counted) }));
           if (!inv.locationId || !lines.length) throw new Error("Choisissez l'emplacement et saisissez au moins une quantité comptée.");
-          const r = await api<{ number: string; netValue: number }>("/stock/inventory", { body: { locationId: inv.locationId, lines } });
-          toast(`Inventaire ${r.number} enregistré (écart de valeur : ${fmtMoney(r.netValue)})`); setModal(null); refresh();
+          const r = await api<{ number: string; netValue: number }>("/stock/inventory", { body: { locationId: inv.locationId, lines, idempotencyKey: inventoryKey } });
+          toast(`Inventaire ${r.number} enregistré (écart de valeur : ${fmtMoney(r.netValue)})`); setInventoryKey(""); setModal(null); refresh();
         } catch (e) { setInvErr((e as Error).message); }
       }}>Valider l&apos;inventaire</Button></>}>
         <Field label="Emplacement inventorié"><select className={inputCls} value={inv.locationId} onChange={(e) => setInv({ locationId: e.target.value, lines: (allLots.data ?? []).map((l) => ({ lotId: l.id, productId: "", counted: "" })) })}><option value="">—</option>{lo.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}</select></Field>

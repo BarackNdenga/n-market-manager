@@ -198,12 +198,15 @@ export async function cancelExpense(ctx: Ctx, id: string, reason: string) {
     return { ok: true };
   });
 }
-export async function listExpenses(ctx: Ctx, q: { from?: string; to?: string; category?: string }) {
+export async function listExpenses(ctx: Ctx, q: { from?: string; to?: string; category?: string; accountId?: string; status?: string; createdBy?: string }) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select e.*, a.name as account_name from expenses e join accounts a on a.id = e.account_id
       where e.tenant_id = ${ctx.tenantId}
         and (${q.category ?? null}::text is null or e.category = ${q.category ?? null})
+        and (${q.accountId ?? null}::uuid is null or e.account_id = ${q.accountId ?? null})
+        and (${q.status ?? null}::text is null or e.status = ${q.status ?? null})
+        and (${q.createdBy ?? null}::uuid is null or e.created_by = ${q.createdBy ?? null})
         and (${q.from ?? null}::date is null or e.expense_date >= ${q.from ?? null}::date)
         and (${q.to ?? null}::date is null or e.expense_date <= ${q.to ?? null}::date)
       order by e.expense_date desc, e.created_at desc limit 300`);
