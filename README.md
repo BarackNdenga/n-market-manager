@@ -51,7 +51,7 @@ Les tests créent leurs propres entreprises jetables et les purgent ensuite. Cou
 Autres garanties testées : idempotence (clés dupliquées, requêtes concurrentes), vente concurrente sans stock négatif, immuabilité des mouvements, équilibre débit/crédit (applicatif + contrainte PostgreSQL), CSRF, Argon2id, cookies HttpOnly.
 
 ## Documentation
-- `docs/CAHIER_DES_CHARGES.md` — copie du cahier des charges transmis, incluant la section 18 complète du module Dépenses.
+- `docs/CAHIER_DES_CHARGES.md` — copie du cahier des charges transmis, incluant les sections 18 à 20 complètes (Dépenses, rentabilité et test complémentaire).
 - `docs/ROADMAP_CONFORMITE.md` — état de conformité, corrections intégrées, tests et écarts restant à couvrir avant livraison complète.
 - `docs/ARCHITECTURE.md` — architecture, modèle de données, règles métier, phasage, risques.
 - `docs/USER_GUIDE.md` — guide utilisateur.

@@ -45,6 +45,11 @@ export const tenants = pgTable("tenants", {
     initialLocations: { warehouses: number; pointsOfSale: number };
     taxes: Array<{ code: string; label: string; ratePct: number; includedInPrice: boolean }>;
     priceRounding: "none" | "usd_1" | "cdf_500";
+    indirectCostAllocation: "per_unit" | "per_hour" | "cost_pct";
+    expenseApprovalThreshold: number;
+    expenseReceiptThreshold: number;
+    marginBasis: "on_cost" | "on_price";
+    monthlyBudgetsEnabled: boolean;
   }>().notNull().default({
     costMethod: "lot_actual",
     approvalThresholds: { purchase: 0, adjustment: 0, loss: 0 },
@@ -56,6 +61,11 @@ export const tenants = pgTable("tenants", {
     initialLocations: { warehouses: 1, pointsOfSale: 0 },
     taxes: [],
     priceRounding: "none",
+    indirectCostAllocation: "per_unit",
+    expenseApprovalThreshold: 0,
+    expenseReceiptThreshold: 0,
+    marginBasis: "on_cost",
+    monthlyBudgetsEnabled: false,
   }),
   plan: text("plan").notNull().default("standard"),
   active: boolean("active").notNull().default(true),

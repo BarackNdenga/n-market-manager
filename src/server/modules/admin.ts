@@ -265,6 +265,11 @@ export const settingsSchema = z.object({
     initialLocations: z.object({ warehouses: z.number().int().min(1), pointsOfSale: z.number().int().min(0) }),
     taxes: z.array(z.object({ code: z.string().min(1), label: z.string().min(1), ratePct: z.number().min(0).max(100), includedInPrice: z.boolean() })),
     priceRounding: z.enum(["none", "usd_1", "cdf_500"]),
+    indirectCostAllocation: z.enum(["per_unit", "per_hour", "cost_pct"]),
+    expenseApprovalThreshold: z.number().min(0),
+    expenseReceiptThreshold: z.number().min(0),
+    marginBasis: z.enum(["on_cost", "on_price"]),
+    monthlyBudgetsEnabled: z.boolean(),
   }).optional(),
 });
 export async function updateSettings(ctx: Ctx, i: z.infer<typeof settingsSchema>) {

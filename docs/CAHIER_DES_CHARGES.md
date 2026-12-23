@@ -190,3 +190,36 @@ Dépense validée verrouillée : correction par annulation et nouvelle écriture
 Aucune suppression
 Alerte sur doublon (même montant, même catégorie, même date) et sur dépense inhabituelle
 Rapports : dépenses par catégorie, par nature, par période, par compte, comparaison avec le budget et avec la période précédente, export PDF et Excel, en USD ou CDF.
+19. Écran « Coûts de revient et rentabilité »
+Cet écran existe déjà. Il ne demande presque aucune saisie : il lit les données des modules Achats, Production, Ventes, Pertes et Dépenses et calcule tout seul. Accès réservé à l’administrateur.
+Le coût de revient complet doit suivre la formule affichée : matières + emballages + main-d’œuvre + charges directes + charges indirectes réparties, pertes de production incluses. Cela suppose le bloc main-d’œuvre dans la production et le module Dépenses (section 18).
+Cartes du haut et leurs formules
+Chiffre d’affaires net = ventes − remises − retours (avec le montant encaissé et le reste à crédit)
+Coût des ventes = coût de revient réel des lots vendus
+Marge brute = CA net − coût des ventes (en montant et en % du CA)
+Marge sur coût variable = CA net − coûts variables (matières, emballages, main-d’œuvre directe, commissions)
+Résultat net = marge brute − charges d’exploitation (module Dépenses) − pertes − commissions
+À ajouter aux cartes : choix de période (jour, semaine, mois, année, personnalisée) avec comparaison à la période précédente (flèche et %), affichage en USD ou CDF, filtres par produit, point de vente et marketeur, et clic sur une carte pour voir le détail des opérations qui la composent.
+Tableau « Rentabilité par produit » : photo, produit, quantité vendue, coût unitaire moyen, prix de vente moyen, bénéfice par unité, marge %, chiffre d’affaires, bénéfice total, part du bénéfice total. Un clic ouvre le détail par lot avec l’évolution du coût et du prix. Les produits vendus à perte ou sous la marge cible s’affichent en rouge.
+Calculateurs de prix (à simplifier)
+Choisir un produit : le coût unitaire se remplit automatiquement, sans saisie
+Entrée au choix : prix voulu, montant ajouté au coût, ou pourcentage de marge
+Devise USD ou CDF et arrondi (au dollar ou aux 500 FC près)
+Résultat : prix, bénéfice par unité, bénéfice total estimé
+Bouton « Appliquer ce prix au produit », avec confirmation et historique du changement
+Calculateur « bénéfice cible » : ajouter le seuil de rentabilité (nombre d’unités à vendre pour couvrir les charges)
+Afficher la marge calculée sur le coût et sur le prix de vente, avec la formule indiquée
+À ajouter pour un rendu professionnel : graphiques (évolution du CA, du coût et du bénéfice, top 5 produits, répartition des coûts par nature), rapport par marketeur et par point de vente, alertes (marge sous l’objectif, coût en hausse, produit vendu à perte), export PDF et Excel. Les chiffres de cet écran doivent toujours correspondre aux ventes, au stock et aux dépenses enregistrés.
+20. Test complémentaire et décisions
+Test de validation (à ajouter au scénario de la section 16) :
+Enregistrer deux dépenses : 100 $ d’électricité liée à la production du jus (directe) et 300 $ de loyer du mois (indirecte)
+Avec 400 bouteilles produites, coût 2 $, prix 3 $ et 20 bouteilles vendues, l’écran affiche : CA net 60 $, coût des ventes 40 $ (plus la part de charges selon la règle choisie), marge brute et résultat net après dépenses
+Changer de période : les chiffres changent et la comparaison avec la période précédente s’affiche
+Annuler une dépense : le résultat net se corrige et le journal garde la trace
+Vérifier qu’un achat de matières n’apparaît pas dans les dépenses (pas de double comptage)
+Décisions supplémentaires pour l’administrateur
+Règle de répartition des charges indirectes : par bouteille, par heure ou par % du coût
+Seuil d’approbation d’une dépense et seuil au-dessus duquel la photo du justificatif est obligatoire
+Liste finale des catégories de dépenses et des comptes de paiement
+Marge calculée sur le coût (recommandé) ou sur le prix de vente
+Budgets mensuels par catégorie, si souhaité
