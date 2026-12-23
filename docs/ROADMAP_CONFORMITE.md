@@ -1,6 +1,6 @@
 # Conformité au cahier des charges — Néhémie Market
 
-Dernière revue : 22 décembre 2026. Source de référence : [`CAHIER_DES_CHARGES.md`](./CAHIER_DES_CHARGES.md).
+Dernière revue : 23 décembre 2026. Source de référence : [`CAHIER_DES_CHARGES.md`](./CAHIER_DES_CHARGES.md).
 
 ## Portée et réserve sur la source
 
@@ -14,6 +14,8 @@ Le dépôt contient déjà les fondations d’un ERP transactionnel multi-entrep
 
 | Domaine | Correction | Vérification prévue |
 |---|---|---|
+| Règles métier section 16 | Ajout de primitives déterministes pour conversions d'unités multi-étapes, approbation au-dessus d'un seuil, rapprochement commande-réception-facture avec tolérance et P&L par lot (coût, pertes, commissions, charges). | 6 tests unitaires ajoutés et passés. L'intégration PostgreSQL reste à exécuter avec `DATABASE_URL`. |
+| Hors connexion | Les mutations existantes de `api()` sont mises en file dans IndexedDB en cas de coupure réseau, avec identifiant d'opération, clé d'idempotence conservée dans le corps, rejeu au retour du réseau et conservation des conflits. Le service worker tente également un Background Sync. | Typecheck et tests unitaires passés. Test appareil réel à faire : coupure pendant vente/réception, rejeu, conflit de stock et résolution opérateur. |
 | Intégrité des stocks | Toute écriture vérifie maintenant que le lot existe dans l’entreprise, appartient au produit indiqué et que l’emplacement existe dans la même entreprise. Les chemins ajustement, transfert et inventaire ne peuvent plus inscrire un lot sous un autre produit. | Test d’intégration : perte avec le lot du produit fini mais l’identifiant de la matière première, refus attendu et transaction annulée. |
 | Transferts | Clé UUID d’idempotence obligatoire, résultat de replay et conservation de la même clé côté formulaire jusqu’au succès. | Test d’intégration : retransmission d’un transfert avec la même clé, sans second mouvement. |
 | Inventaires | Clé UUID d’idempotence obligatoire; vérification de la cohérence lot-produit et de l’existence de l’emplacement avant écriture. | Test d’intégration : rejeu d’un inventaire sans nouvel ajustement; incohérence lot-produit rejetée. |
@@ -22,7 +24,7 @@ Le dépôt contient déjà les fondations d’un ERP transactionnel multi-entrep
 | Coût d’achat réel | Ajout des frais annexes non négatifs au bon, répartis au prorata de la valeur des lignes (au prorata des quantités si toutes les lignes sont à zéro), puis répartis sur les réceptions partielles au centime près. Les frais augmentent le coût des lots, le stock comptable, le total de facture fournisseur et la dette correspondante; ils sont distincts d’une charge payée à un tiers. | 4 tests unitaires de répartition réussis. Un test PostgreSQL « 10 sacs × 50 + 20 de frais » vérifie total 520, coût unitaire 52 et réception en 2 fois; non exécuté faute de `DATABASE_URL`. |
 | Documentation | Copie du cahier transmis et ajout de cette matrice d’écarts pour empêcher de confondre les fonctionnalités existantes avec les critères encore non satisfaits. | Revue de diff et lien depuis le README à ajouter lors de l’intégration finale. |
 
-Les tests PostgreSQL d’intégration sont ajoutés au dépôt, mais n’ont pas pu être exécutés dans cet environnement faute de `DATABASE_URL`. Le contrôle TypeScript a réussi après les changements. L’état du lint est indiqué dans le compte rendu de livraison.
+Les tests PostgreSQL d’intégration sont ajoutés au dépôt, mais n’ont pas pu être exécutés dans cet environnement faute de `DATABASE_URL`. Le contrôle TypeScript a réussi après les changements. L’état du lint est indiqué dans le compte rendu de livraison. Le build Next.js compile les sources mais ne peut pas terminer la collecte des routes tant que `DATABASE_URL` n’est pas configurée.
 
 ## Matrice de conformité fonctionnelle
 
@@ -44,7 +46,7 @@ Légende : **Partiel** = mécanisme de base existant, exigences explicites encor
 | Dépenses | Partiel; suite de la spécification inconnue | Le module existe déjà (création, écritures, annulation par contre-passation, rapports); les filtres lisibles de la source sont désormais disponibles. L’onglet Catégories est consultatif et ne permet pas encore d’administrer les catégories. Ne pas coder d’exigences au-delà de la portion fournie avant d’obtenir la fin de la section 18. |
 | Photos mobiles et pièces jointes | Absent | Choisir un stockage privé durable et ajouter capture caméra, upload autorisé, limites de type/taille, contrôle d’accès, liens aux produits/réceptions/pertes/justificatifs et stratégie de conservation. Les URL de photos existantes ne constituent pas un parcours de prise de photo. |
 | QR/code-barres, étiquettes et impression | Partiel | L’API produit un QR et une fiche PDF pour un lot; ajouter scanner caméra, QR/code-barres produits, recherche/validation du scan et étiquettes imprimables, puis tester sur téléphone réel. |
-| Hors connexion et conflits | Absent | PWA installable seulement n’est pas hors ligne. Concevoir un cache de lecture et un brouillon local, une file persistante avec clés stables, protocole de synchronisation, états de conflit, réconciliation et revalidation serveur; ne jamais appliquer aveuglément une vente ou réception sur stock périmé. |
+| Hors connexion et conflits | Partiel; file et rejeu **corrigés ici** | La file persistante IndexedDB, le rejeu au retour du réseau et les états `pending`/`conflict` sont présents. Il reste à ajouter un écran opérateur de résolution, la revalidation métier spécifique des ventes/réceptions côté serveur et un test mobile réel. |
 | Sauvegarde/restauration | Partiel et incohérent | Automatiser sauvegarde quotidienne chiffrée hors serveur, rétention, alerte d’échec et exercice de restauration. Harmoniser les formats : l’exemple de la documentation produit un SQL texte alors que `scripts/restore.sh` utilise `pg_restore` et exige un archive custom. |
 
 ## Conditions de réussite du scénario section 16
@@ -54,6 +56,8 @@ Avant de déclarer le projet conforme, exécuter un test bout en bout PostgreSQL
 Chaque étape doit vérifier simultanément le document métier, le journal de mouvements, la valeur de stock, le solde fournisseur/client, la trésorerie et les écritures comptables. Les montants fournis dans le scénario ne suffisent pas à définir tous les arrondis; la section 17 doit être renseignée avant de figer les assertions.
 
 ## Décisions et dépendances bloquantes pour une mise en production
+
+Le modèle de configuration et l’écran d’administration sont maintenant prêts pour saisir ces décisions ; voir [`CONFIGURATION_SECTION_17.md`](./CONFIGURATION_SECTION_17.md). La saisie des valeurs reste une validation de l’administrateur, pas une décision automatique du logiciel.
 
 1. Valeurs des seuils d’approbation et autorité autorisée.
 2. Tolérance de rapprochement commande/réception/facture et règle de résolution des exceptions.

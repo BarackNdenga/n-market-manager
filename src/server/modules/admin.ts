@@ -254,6 +254,18 @@ export const settingsSchema = z.object({
   name: z.string().min(2).optional(), legalName: z.string().nullish(), address: z.string().nullish(), phone: z.string().nullish(), email: z.string().nullish(),
   taxInfo: z.object({ rccm: z.string().optional(), idnat: z.string().optional(), nif: z.string().optional() }).optional(),
   fxRate: z.number().positive().optional(), profitTarget: z.number().min(0).optional(), expiryAlertDays: z.number().int().min(1).max(365).optional(),
+  operationalConfig: z.object({
+    costMethod: z.enum(["lot_actual", "weighted_average"]),
+    approvalThresholds: z.object({ purchase: z.number().min(0), adjustment: z.number().min(0), loss: z.number().min(0) }),
+    threeWayMatchTolerancePct: z.number().min(0).max(100),
+    marketer: z.object({ stockLimit: z.number().min(0), commissionType: z.enum(["percentage", "fixed_unit", "base_price_gap"]), commissionValue: z.number().min(0) }),
+    units: z.array(z.object({ name: z.string().min(1), symbol: z.string().min(1), baseUnit: z.string().min(1), factor: z.number().positive() })),
+    purchaseCategories: z.array(z.string().min(1)),
+    paymentAccountTypes: z.array(z.enum(["cash", "bank", "mobile_money"])).min(1),
+    initialLocations: z.object({ warehouses: z.number().int().min(1), pointsOfSale: z.number().int().min(0) }),
+    taxes: z.array(z.object({ code: z.string().min(1), label: z.string().min(1), ratePct: z.number().min(0).max(100), includedInPrice: z.boolean() })),
+    priceRounding: z.enum(["none", "usd_1", "cdf_500"]),
+  }).optional(),
 });
 export async function updateSettings(ctx: Ctx, i: z.infer<typeof settingsSchema>) {
   const patch: Partial<typeof tenants.$inferInsert> = {};
@@ -263,6 +275,7 @@ export async function updateSettings(ctx: Ctx, i: z.infer<typeof settingsSchema>
   if (i.fxRate !== undefined) patch.fxRate = String(i.fxRate);
   if (i.profitTarget !== undefined) patch.profitTarget = String(i.profitTarget);
   if (i.expiryAlertDays !== undefined) patch.expiryAlertDays = i.expiryAlertDays;
+  if (i.operationalConfig !== undefined) patch.operationalConfig = i.operationalConfig;
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [t] = await tx.update(tenants).set(patch).where(eq(tenants.id, ctx.tenantId)).returning();
     await audit(tx, ctx, "update", "settings", ctx.tenantId, i);

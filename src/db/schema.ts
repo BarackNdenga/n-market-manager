@@ -34,6 +34,29 @@ export const tenants = pgTable("tenants", {
   fxRate: numeric("fx_rate", { precision: 18, scale: 4 }).notNull().default("2800"),
   profitTarget: money("profit_target"),
   expiryAlertDays: integer("expiry_alert_days").notNull().default(30),
+  operationalConfig: jsonb("operational_config").$type<{
+    costMethod: "lot_actual" | "weighted_average";
+    approvalThresholds: { purchase: number; adjustment: number; loss: number };
+    threeWayMatchTolerancePct: number;
+    marketer: { stockLimit: number; commissionType: "percentage" | "fixed_unit" | "base_price_gap"; commissionValue: number };
+    units: Array<{ name: string; symbol: string; baseUnit: string; factor: number }>;
+    purchaseCategories: string[];
+    paymentAccountTypes: Array<"cash" | "bank" | "mobile_money">;
+    initialLocations: { warehouses: number; pointsOfSale: number };
+    taxes: Array<{ code: string; label: string; ratePct: number; includedInPrice: boolean }>;
+    priceRounding: "none" | "usd_1" | "cdf_500";
+  }>().notNull().default({
+    costMethod: "lot_actual",
+    approvalThresholds: { purchase: 0, adjustment: 0, loss: 0 },
+    threeWayMatchTolerancePct: 2,
+    marketer: { stockLimit: 0, commissionType: "percentage", commissionValue: 0 },
+    units: [],
+    purchaseCategories: [],
+    paymentAccountTypes: ["cash", "bank", "mobile_money"],
+    initialLocations: { warehouses: 1, pointsOfSale: 0 },
+    taxes: [],
+    priceRounding: "none",
+  }),
   plan: text("plan").notNull().default("standard"),
   active: boolean("active").notNull().default(true),
   createdAt: created(),
