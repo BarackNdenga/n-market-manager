@@ -156,4 +156,37 @@ Taxes applicables et arrondi des prix (au dollar ou aux 500 FC près)
 18. Module Dépenses (nouveau module à créer)
 Aujourd’hui l’application n’a pas d’option Dépenses. Sans elle, les « charges d’exploitation » et les « charges indirectes » de l’écran de rentabilité restent à zéro et le résultat net est faux. Ce module est donc obligatoire.
 Règle importante contre le double comptage : les achats de matières, d’emballages et de produits à revendre vont dans le stock (module Achats) et ne sont pas des dépenses. Ils deviennent un coût seulement quand ils sont utilisés en production ou vendus. Le paiement d’une facture fournisseur n’est pas une dépense non plus. Les dépenses couvrent tout le reste.
-Écran Dépenses : bouton « Nouvelle dépense », recherche, filtres (période, catégorie, compte, statut, créateur). Onglets : Dépenses · Catégories · R
+Écran Dépenses : bouton « Nouvelle dépense », recherche, filtres (période, catégorie, compte, statut, créateur). Onglets : Dépenses · Catégories · Récurrentes · Budgets.
+
+Formulaire d’une dépense
+Numéro unique automatique, date
+Catégorie (obligatoire) et sous-catégorie
+Nature (obligatoire) : directe de production, indirecte, exploitation, marketing, personnel
+Description, bénéficiaire ou fournisseur
+Montant, devise (USD ou CDF) et taux de change enregistré
+Compte payé : caisse, banque, mobile money, avec mode de paiement
+Lien facultatif avec une production, un produit, un point de vente ou un marketeur
+Photo du justificatif (obligatoire au-dessus d’un montant fixé par l’administrateur)
+Notes
+Statuts : brouillon, en attente d’approbation, validée, annulée (motif obligatoire)
+
+Catégories proposées par défaut (l’administrateur peut en ajouter) : loyer, salaires, main-d’œuvre de production, électricité et énergie, eau, gaz et carburant, transport et livraison, internet et communication, publicité et promotion, maintenance et réparations, location de machines, taxes et impôts, frais bancaires et mobile money, fournitures de bureau, commissions des marketeurs (alimentées automatiquement), pertes exceptionnelles, autres.
+
+Dépenses récurrentes : loyer, salaires, abonnements. Le système les prépare automatiquement chaque mois (brouillon à valider) avec un rappel, pour qu’aucune charge fixe ne soit oubliée.
+
+Lien avec le coût de revient
+Les dépenses de nature directe liées à une production (énergie, eau, gaz, transport, location de machine, main-d’œuvre) s’ajoutent au coût de cette production
+Les dépenses indirectes (loyer, salaires fixes, abonnements) sont réparties automatiquement sur les productions de la période, selon une règle choisie par l’administrateur : par bouteille produite, par heure de travail, ou par pourcentage du coût
+Les dépenses d’exploitation et de marketing vont directement dans le résultat net, sans entrer dans le coût du produit
+Main-d’œuvre dans la production : la fiche de production reçoit un bloc « Main-d’œuvre et charges » avec nombre de personnes, heures ou montant, et charges directes. Ces montants alimentent le coût de revient du lot.
+
+Budgets : budget mensuel par catégorie, avec alerte quand il est dépassé à 80 % puis à 100 %.
+
+Caisse et comptes : chaque dépense diminue le solde du compte payé. Un compte ne peut pas devenir négatif sans alerte et autorisation.
+
+Droits et sécurité
+Le caissier ou le comptable enregistre ; l’administrateur approuve au-dessus d’un seuil et voit tout
+Dépense validée verrouillée : correction par annulation et nouvelle écriture, avec journal d’audit complet
+Aucune suppression
+Alerte sur doublon (même montant, même catégorie, même date) et sur dépense inhabituelle
+Rapports : dépenses par catégorie, par nature, par période, par compte, comparaison avec le budget et avec la période précédente, export PDF et Excel, en USD ou CDF.
