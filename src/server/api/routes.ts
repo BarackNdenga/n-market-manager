@@ -6,7 +6,11 @@ import { withTenant } from "@/server/db/tx";
 import { audit, today, AppError } from "@/server/lib/core";
 import { requiredPrice, requiredPriceForProfit } from "@/lib/cost-engine";
 import * as admin from "@/server/modules/admin";
+import { configurationDiagnostic } from "@/server/modules/diagnostic";
 import * as acc from "@/server/modules/accounting";
+import * as closures from "@/server/modules/closures";
+import * as packaging from "@/server/modules/packaging";
+import * as assets from "@/server/modules/assets";
 import * as stock from "@/server/modules/stock";
 import * as fin from "@/server/modules/finance";
 import * as master from "@/server/modules/master";
@@ -73,6 +77,8 @@ route.patch("/admin/users/:id", { summary: "Modifier un utilisateur", tag: "Admi
 route.get("/admin/roles", { summary: "Permissions par rôle", tag: "Administration", perm: "roles.manage" }, async ({ ctx }) => ({ roles: await admin.getRoles(ctx), labels: ROLES, permissions: PERMISSIONS, all: ALL_PERMISSIONS }));
 route.put("/admin/roles/:role", { summary: "Configurer les permissions d'un rôle", tag: "Administration", perm: "roles.manage", schema: admin.rolePermSchema }, async ({ ctx, params, body }) => admin.setRolePermissions(ctx, params.role, body.permissions));
 route.get("/admin/settings", { summary: "Paramètres de l'entreprise", tag: "Administration", auth: "tenant" }, async ({ ctx }) => admin.getSettings(ctx));
+route.get("/admin/diagnostic", { summary: "Diagnostic de configuration", tag: "Administration", perm: "settings.manage" }, async ({ ctx }) => configurationDiagnostic(ctx));
+route.get("/admin/exchange-rates", { summary: "Historique des taux de change", tag: "Administration", perm: "settings.manage" }, async ({ ctx }) => admin.listExchangeRates(ctx));
 route.patch("/admin/settings", { summary: "Modifier les paramètres", tag: "Administration", perm: "settings.manage", schema: admin.settingsSchema }, async ({ ctx, body }) => admin.updateSettings(ctx, body));
 route.get("/admin/audit", { summary: "Journal d'audit", tag: "Administration", perm: "audit.view" }, async ({ ctx }) => admin.listAudit(ctx));
 route.get("/team", { summary: "Membres de l'équipe (sélection de responsables)", tag: "Administration", auth: "tenant" }, async ({ ctx }) =>
@@ -114,6 +120,9 @@ route.post("/sales/:id/validate", { summary: "Valider une commande en attente", 
 route.post("/sales/:id/payments", { summary: "Encaisser un paiement", tag: "Ventes", perm: "sales.create", schema: sales.paySaleSchema }, async ({ ctx, params, body }) => sales.paySale(ctx, params.id, body));
 route.post("/sales/:id/cancel", { summary: "Annuler une vente (motif obligatoire)", tag: "Ventes", perm: "sales.cancel", schema: sales.cancelSaleSchema }, async ({ ctx, params, body }) => sales.cancelSale(ctx, params.id, body.reason));
 route.post("/sales/:id/returns", { summary: "Retour client / remboursement", tag: "Ventes", perm: "sales.cancel", schema: sales.returnSchema }, async ({ ctx, params, body }) => sales.createReturn(ctx, params.id, body));
+route.post("/sales/:id/accept", { summary: "Accepter un devis (il devient une commande)", tag: "Ventes", perm: "sales.create" }, async ({ ctx, params }) => sales.acceptQuote(ctx, params.id));
+route.get("/sales/:id/delivery-note.pdf", { summary: "Bon de livraison PDF", tag: "Ventes", perm: "sales.view" }, async ({ ctx, params }) => file(await exp.deliveryNotePdf(ctx, params.id), PDF, "bon-de-livraison.pdf"));
+route.get("/sale-returns/:id/credit-note.pdf", { summary: "Avoir PDF", tag: "Ventes", perm: "sales.view" }, async ({ ctx, params }) => file(await exp.creditNotePdf(ctx, params.id), PDF, "avoir.pdf"));
 route.get("/sales/:id/invoice.pdf", { summary: "Facture PDF", tag: "Ventes", perm: "sales.view" }, async ({ ctx, params }) => file(await exp.invoicePdf(ctx, params.id), PDF, "facture.pdf"));
 route.get("/payments/:id/receipt.pdf", { summary: "Reçu PDF", tag: "Ventes", perm: "sales.view" }, async ({ ctx, params }) => file(await exp.receiptPdf(ctx, params.id), PDF, "recu.pdf"));
 
@@ -127,11 +136,15 @@ route.get("/supplier-invoices", { summary: "Factures fournisseurs", tag: "Achats
 route.post("/supplier-invoices/:id/payments", { summary: "Payer une facture fournisseur", tag: "Achats", perm: ["purchases.manage", "finance.manage"], schema: purchasing.payInvoiceSchema }, async ({ ctx, params, body }) => purchasing.paySupplierInvoice(ctx, params.id, body));
 
 // ───────────── Stocks ─────────────
+route.get("/packaging", { summary: "Suivi des emballages et bouteilles consignées", tag: "Stocks", perm: "stock.view" }, async ({ ctx }) => packaging.packagingOverview(ctx));
+route.post("/packaging/movements", { summary: "Retour, casse ou reprise d'emballages chez un client", tag: "Stocks", perm: "stock.manage", schema: packaging.packagingSchema }, async ({ ctx, body }) => packaging.recordPackaging(ctx, body));
+route.post("/packaging/movements/:id/cancel", { summary: "Annuler un mouvement d'emballages", tag: "Stocks", perm: "stock.manage", schema: fin.cancelSchema }, async ({ ctx, params, body }) => packaging.cancelPackaging(ctx, params.id, body.reason));
 route.get("/stock/levels", { summary: "Niveaux de stock", tag: "Stocks", perm: ["stock.view", "production.view", "sales.create"] }, async ({ ctx, query }) => stock.stockLevels(ctx, { kind: qs(query, "kind"), search: qs(query, "search") }));
 route.get("/stock/lots", { summary: "Lots", tag: "Stocks", perm: ["stock.view", "traceability.view", "production.view"] }, async ({ ctx, query }) => stock.lotsList(ctx, { productId: qs(query, "productId"), status: qs(query, "status"), search: qs(query, "search"), withStockOnly: query.get("inStock") === "1" }));
 route.get("/stock/movements", { summary: "Historique des mouvements (immuable)", tag: "Stocks", perm: "stock.view" }, async ({ ctx, query }) => stock.movementsList(ctx, { productId: qs(query, "productId"), lotId: qs(query, "lotId"), type: qs(query, "type") }));
 route.get("/stock/expiring", { summary: "Lots proches de la péremption", tag: "Stocks", perm: "stock.view" }, async ({ ctx, query }) => stock.expiringLots(ctx, Number(qs(query, "days") ?? 30)));
 route.get("/stock/locations", { summary: "Emplacements de stock", tag: "Stocks", perm: ["stock.view", "pos.view"] }, async ({ ctx }) => stock.listLocations(ctx));
+route.post("/stock/locations", { summary: "Ajouter un entrepôt", tag: "Stocks", perm: "stock.manage", schema: stock.warehouseSchema }, async ({ ctx, body }) => stock.createWarehouse(ctx, body));
 route.post("/stock/adjust", { summary: "Ajustement ou perte de stock", tag: "Stocks", perm: "stock.manage", schema: stock.adjustSchema }, async ({ ctx, body }) => stock.adjustStock(ctx, body));
 route.post("/stock/transfer", { summary: "Transfert entre emplacements", tag: "Stocks", perm: "stock.manage", schema: stock.transferSchema }, async ({ ctx, body }) => stock.transferStock(ctx, body));
 route.post("/stock/inventory", { summary: "Inventaire", tag: "Stocks", perm: "stock.manage", schema: stock.inventorySchema }, async ({ ctx, body }) => stock.recordInventory(ctx, body));
@@ -147,6 +160,9 @@ route.get("/productions/:id", { summary: "Détail d'une production", tag: "Produ
 route.post("/productions/:id/start", { summary: "Démarrer une production", tag: "Production", perm: "production.manage", schema: prod.startSchema }, async ({ ctx, params, body }) => prod.startProduction(ctx, params.id, body));
 route.post("/productions/:id/complete", { summary: "Valider une production (consommation, coût, lot, stock)", tag: "Production", perm: "production.manage", schema: prod.completeSchema }, async ({ ctx, params, body }) => prod.completeProduction(ctx, params.id, body));
 route.post("/productions/:id/control", { summary: "Contrôle qualité (approuver / rejeter)", tag: "Production", perm: "quality.control", schema: prod.controlSchema }, async ({ ctx, params, body }) => prod.controlProduction(ctx, params.id, body));
+route.get("/recipes/:id/versions", { summary: "Versions d'une recette", tag: "Production", perm: "production.view" }, async ({ ctx, params }) => prod.recipeVersionsList(ctx, params.id));
+route.get("/productions/:id/needs", { summary: "Besoins en matières et manques", tag: "Production", perm: "production.view" }, async ({ ctx, params }) => prod.productionNeeds(ctx, params.id));
+route.post("/productions/:id/cancel", { summary: "Annuler une production non terminée", tag: "Production", perm: "production.manage", schema: prod.cancelProductionSchema }, async ({ ctx, params, body }) => prod.cancelProduction(ctx, params.id, body.reason));
 route.get("/quality-specs", { summary: "Limites qualité validées", tag: "Production", perm: ["production.view", "quality.specs"] }, async ({ ctx }) => prod.listSpecs(ctx));
 route.post("/quality-specs", { summary: "Définir une limite qualité", tag: "Production", perm: "quality.specs", schema: prod.specSchema }, async ({ ctx, body }) => prod.createSpec(ctx, body));
 route.post("/quality-specs/:id/deactivate", { summary: "Désactiver une limite qualité", tag: "Production", perm: "quality.specs" }, async ({ ctx, params }) => prod.deactivateSpec(ctx, params.id));
@@ -185,6 +201,10 @@ route.post("/marketers", { summary: "Configurer un marketeur", tag: "Marketeurs"
 route.post("/marketers/deliveries", { summary: "Remettre du stock à un marketeur", tag: "Marketeurs", perm: "marketers.manage", schema: marketers.deliverySchema }, async ({ ctx, body }) => marketers.deliver(ctx, body));
 route.post("/marketers/settlements", { summary: "Payer une commission marketeur", tag: "Marketeurs", perm: "marketers.manage", schema: marketers.settlementSchema }, async ({ ctx, body }) => marketers.settle(ctx, body));
 
+route.patch("/marketers/:id", { summary: "Modifier la règle de commission ou le plafond (ventes à venir)", tag: "Marketeurs", perm: "marketers.manage", schema: marketers.marketerPatchSchema }, async ({ ctx, params, body }) => marketers.updateMarketer(ctx, params.id, body));
+route.get("/marketers/settlements", { summary: "Versements de commissions", tag: "Marketeurs", perm: ["marketers.view", "marketing.view"] }, async ({ ctx }) => marketers.listSettlements(ctx));
+route.post("/marketers/settlements/:id/cancel", { summary: "Annuler un versement (contre-passation)", tag: "Marketeurs", perm: "marketers.manage", schema: fin.cancelSchema }, async ({ ctx, params, body }) => marketers.cancelSettlement(ctx, params.id, body.reason));
+
 // ───────────── Finances ─────────────
 route.get("/finance/accounts", { summary: "Comptes de trésorerie et soldes", tag: "Finances", perm: ["finance.view", "sales.create", "purchases.manage", "training.manage"] }, async ({ ctx }) => ctx.role === "marketer" ? marketers.listPaymentAccounts(ctx) : fin.listAccounts(ctx));
 route.post("/finance/accounts", { summary: "Créer un compte (caisse, banque, Mobile Money)", tag: "Finances", perm: "finance.manage", schema: fin.accountSchema }, async ({ ctx, body }) => fin.createAccount(ctx, body));
@@ -197,6 +217,7 @@ route.post("/finance/expenses", { summary: "Enregistrer une dépense", tag: "Fin
 route.post("/finance/expenses/:id/cancel", { summary: "Annuler une dépense (contre-passation)", tag: "Finances", perm: "finance.manage", schema: fin.cancelSchema }, async ({ ctx, params, body }) => fin.cancelExpense(ctx, params.id, body.reason));
 route.post("/finance/income", { summary: "Enregistrer une recette", tag: "Finances", perm: "finance.manage", schema: fin.incomeSchema }, async ({ ctx, body }) => fin.createIncome(ctx, body));
 route.post("/finance/transfers", { summary: "Transfert interne (ni recette ni dépense)", tag: "Finances", perm: "finance.manage", schema: fin.transferSchema }, async ({ ctx, body }) => fin.createTransfer(ctx, body));
+route.get("/finance/closures/preview", { summary: "Solde théorique et mouvements avant clôture", tag: "Finances", perm: "finance.close" }, async ({ ctx, query }) => fin.closurePreview(ctx, qs(query, "accountId") ?? "", qs(query, "date") ?? today()));
 route.get("/finance/closures", { summary: "Clôtures journalières", tag: "Finances", perm: "finance.view" }, async ({ ctx }) => fin.listClosures(ctx));
 route.post("/finance/closures", { summary: "Clôturer une caisse", tag: "Finances", perm: "finance.close", schema: fin.closureSchema }, async ({ ctx, body }) => fin.closeDay(ctx, body));
 route.get("/finance/receivables", { summary: "Créances clients", tag: "Finances", perm: ["finance.view", "customers.view"] }, async ({ ctx }) => fin.receivables(ctx));
@@ -215,6 +236,18 @@ route.get("/accounting/balance-sheet", { summary: "Bilan (provisoire)", tag: "Co
 route.get("/accounting/treasury", { summary: "Tableau de trésorerie", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx, query }) => { const to = qs(query, "to") ?? today(); return acc.treasuryTable(ctx, qs(query, "from") ?? `${to.slice(0, 4)}-01-01`, to); });
 route.get("/accounting/attestations", { summary: "Validations par un professionnel comptable", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx }) => acc.listAttestations(ctx));
 route.post("/accounting/attestations", { summary: "Enregistrer la validation d'une période par un professionnel comptable", tag: "Comptabilité", perm: "accounting.manage", schema: acc.attestationSchema }, async ({ ctx, body }) => acc.addAttestation(ctx, body));
+
+route.get("/accounting/closures", { summary: "Clôtures comptables", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx }) => closures.listPeriodClosures(ctx));
+route.get("/accounting/closures/checks", { summary: "Contrôles avant la clôture d'un mois", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx, query }) => closures.closingChecks(ctx, qs(query, "period") ?? ""));
+route.post("/accounting/closures", { summary: "Clôturer un mois", tag: "Comptabilité", perm: "accounting.manage", schema: closures.closePeriodSchema }, async ({ ctx, body }) => closures.closePeriod(ctx, body));
+route.post("/accounting/closures/:id/reopen", { summary: "Rouvrir la dernière période clôturée", tag: "Comptabilité", perm: "approvals.manage", schema: fin.cancelSchema }, async ({ ctx, params, body }) => closures.reopenPeriod(ctx, params.id, body.reason));
+route.get("/assets", { summary: "Registre des immobilisations", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx }) => assets.listAssets(ctx));
+route.post("/assets", { summary: "Enregistrer une immobilisation", tag: "Comptabilité", perm: "accounting.manage", schema: assets.assetSchema }, async ({ ctx, body }) => assets.createAsset(ctx, body));
+route.post("/assets/depreciation", { summary: "Enregistrer les amortissements jusqu'à la fin d'un mois", tag: "Comptabilité", perm: "accounting.manage", schema: assets.depreciationSchema }, async ({ ctx, body }) => assets.postDepreciation(ctx, body.period));
+route.post("/assets/:id/cancel", { summary: "Annuler une immobilisation saisie par erreur", tag: "Comptabilité", perm: "accounting.manage", schema: fin.cancelSchema }, async ({ ctx, params, body }) => assets.cancelAsset(ctx, params.id, body.reason));
+route.get("/accounting/posting-rules", { summary: "Règles d'imputation", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx }) => acc.listPostingRules(ctx));
+route.put("/accounting/posting-rules/:key", { summary: "Modifier une règle d'imputation (nouvelles écritures)", tag: "Comptabilité", perm: "accounting.manage", schema: acc.postingRuleSchema }, async ({ ctx, params, body }) => acc.setPostingRule(ctx, params.key, body.code));
+route.post("/accounting/openings", { summary: "Reprendre en comptabilité les soldes d'ouverture sans écriture", tag: "Comptabilité", perm: "accounting.manage" }, async ({ ctx }) => acc.postMissingOpenings(ctx));
 
 // ───────────── Fiscalité (aucun taux appliqué automatiquement) ─────────────
 route.get("/tax/overview", { summary: "Tableau fiscal, profil, règles et obligations", tag: "Fiscalité", perm: "tax.view" }, async ({ ctx }) => tax.overview(ctx));

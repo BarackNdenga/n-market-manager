@@ -6,7 +6,7 @@ Chaque compte `company_admin` possède son propre espace dans son entreprise. Le
 
 Depuis **Administration → Utilisateurs**, l’administrateur choisit un poste, saisit le nom et l’adresse e-mail, puis crée un lien à transmettre au destinataire. Le lien est stocké sous forme de hash, expire après sept jours et ne peut être accepté qu’une fois. Le serveur applique le rôle enregistré dans l’invitation.
 
-Un coadministrateur reçoit un nouvel espace. Les autres postes rejoignent l’espace de l’administrateur qui a créé l’invitation. Le rôle `marketer` dispose par défaut de `marketing.view`, `marketing.manage` et `products.view`; il n’a pas accès aux clients, ventes ou finances. La liste des produits masque également les coûts et quantités de stock à ce rôle.
+Un coadministrateur reçoit un nouvel espace. Les autres postes rejoignent l’espace de l’administrateur qui a créé l’invitation. Le rôle `marketer` dispose par défaut de `marketing.view`, `marketing.manage`, `products.view`, `sales.view` et `sales.create`; il ne voit que ses propres ventes et les clients de ces ventes, et n’a pas accès aux finances. La liste des produits masque également les coûts et quantités de stock à ce rôle.
 
 Un compte historique dont l’espace est inconnu ne peut pas se connecter avant attribution. Un administrateur peut lui envoyer une invitation à son adresse existante. Après acceptation, le compte rejoint cet espace avec le rôle choisi. Cette action ne rattache pas rétroactivement les anciennes opérations de l’utilisateur.
 
@@ -27,7 +27,7 @@ Les lignes en quarantaine sont conservées dans la base. Leur réattribution doi
 3. Contrôlez les volumes affectés par la quarantaine et les clés d’unicité avant d’ouvrir l’application.
 4. Exécutez `npm run typecheck -- --pretty false`, `npm run lint` et `npx vitest run` avec une `DATABASE_URL` dédiée aux tests.
 5. Testez deux administrateurs du même tenant : listes, accès par ID, tableau de bord, exports, invitations, collaborateurs, notifications et clés d’idempotence.
-6. Vérifiez que le marketeur ne peut pas accéder aux routes clients, ventes ou finances, même en appelant directement l’API.
+6. Vérifiez que le marketeur ne peut accéder ni aux finances, ni aux ventes et clients des autres vendeurs, même en appelant directement l’API.
 
 Les tests automatisés ne doivent jamais pointer vers la base du VPS de production. Ne lancez pas de commandes de purge Vitest sur une base qui contient des données réelles.
 

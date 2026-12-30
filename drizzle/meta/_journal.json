@@ -50,6 +50,48 @@
       "when": 1798000100000,
       "tag": "0006_purchase_ancillary_costs",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798000200000,
+      "tag": "0007_operational_config",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798000300000,
+      "tag": "0008_profitability_decisions",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798000400000,
+      "tag": "0009_consolidation",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798000500000,
+      "tag": "0010_fixed_assets",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798000600000,
+      "tag": "0011_closures_packaging",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798000700000,
+      "tag": "0012_quotes",
+      "breakpoints": true
     }
   ]
 }

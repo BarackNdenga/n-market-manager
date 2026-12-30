@@ -19,6 +19,7 @@ const fields: FieldDef[] = [
   { name: "costPrice", label: "Coût de revient (USD)", type: "number", help: "Mis à jour automatiquement par la production" },
   { name: "salePrice", label: "Prix de vente (USD)", type: "number" },
   { name: "minStock", label: "Seuil minimum de stock", type: "number" },
+  { name: "returnableSince", label: "Emballage consigné suivi depuis le", type: "date", help: "Emballages seulement : les ventes à partir de cette date comptent les bouteilles à récupérer." },
   { name: "rotation", label: "Stratégie de sortie", type: "select", options: [{ value: "FEFO", label: "FEFO (péremption la plus proche)" }, { value: "FIFO", label: "FIFO (premier entré, premier sorti)" }] },
   { name: "targetMarginPct", label: "Taux de marge cible (%)", type: "number" },
   { name: "storageConditions", label: "Conditions de conservation", type: "textarea" },

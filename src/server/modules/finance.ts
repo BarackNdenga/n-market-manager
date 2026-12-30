@@ -5,21 +5,27 @@
 import { z } from "zod";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { withTenant, type Tx } from "@/server/db/tx";
-import { accounts, cashClosures, expenses, finTransactions, payments, tenants } from "@/db/schema";
+import { accounts, cashClosures, exchangeRates, expenses, finTransactions, payments, tenants } from "@/db/schema";
 import { AppError, audit, badRequest, claimIdempotency, notFound, nextNumber, num, round2, setIdempotencyResult, toUsd, today, type Ctx } from "@/server/lib/core";
-import { expenseAccount, postEntry, reverseSourceEntries, treasuryAccount } from "./accounting";
+import { expenseAccount, fxDifferenceLine, postEntry, postOpeningEntry, reverseSourceEntries, treasuryAccount } from "./accounting";
+import { getConfig, requireApproval } from "./config";
 
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 export const CURRENCIES = ["USD", "CDF"] as const;
 
-export async function fxFor(tx: Tx, tenantId: string, currency: string) {
+/** Taux (unités de la devise pour 1 USD) en vigueur à la date demandée ; à défaut d'historique, le taux courant. */
+export async function fxFor(tx: Tx, tenantId: string, currency: string, date: string = today()) {
   if (currency === "USD") return 1;
+  const [h] = await tx.select({ rate: exchangeRates.rate }).from(exchangeRates)
+    .where(and(eq(exchangeRates.tenantId, tenantId), sql`${exchangeRates.rateDate} <= ${date}::date`)).orderBy(desc(exchangeRates.rateDate)).limit(1);
+  if (h) return num(h.rate);
   const [t] = await tx.select({ fx: tenants.fxRate }).from(tenants).where(eq(tenants.id, tenantId));
   return num(t?.fx) || 1;
 }
 
-export async function getAccount(tx: Tx, tenantId: string, id: string) {
-  const [a] = await tx.select().from(accounts).where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, id)));
+export async function getAccount(tx: Tx, tenantId: string, id: string, lock = false) {
+  const q = tx.select().from(accounts).where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, id)));
+  const [a] = lock ? await q.for("update") : await q;
   if (!a) throw notFound("Compte de trésorerie introuvable");
   if (!a.active) throw badRequest("Ce compte de trésorerie est désactivé.");
   return a;
@@ -36,12 +42,14 @@ export async function accountBalance(tx: Tx, tenantId: string, accountId: string
 /** Écrit une transaction financière immuable (montant signé en devise du compte). */
 export async function recordFinTx(tx: Tx, ctx: Ctx, p: {
   accountId: string; date: string; kind: string; amount: number; category?: string; description?: string;
-  sourceType?: string; sourceId?: string; groupId?: string; reference?: string; reversesId?: string; skipOverdraftCheck?: boolean;
+  sourceType?: string; sourceId?: string; groupId?: string; reference?: string; reversesId?: string; skipOverdraftCheck?: boolean; fxRate?: number;
 }) {
-  const acc = await getAccount(tx, ctx.tenantId, p.accountId);
+  if (p.date > today()) throw badRequest("Une opération ne peut pas être datée dans le futur.");
+  // Verrou : deux sorties simultanées ne peuvent pas toutes deux lire le même solde.
+  const acc = await getAccount(tx, ctx.tenantId, p.accountId, true);
   const last = await tx.select({ d: cashClosures.closureDate }).from(cashClosures)
     .where(and(eq(cashClosures.accountId, p.accountId), sql`${cashClosures.closureDate} >= ${p.date}::date`)).limit(1);
-  if (last.length && !p.reversesId) throw badRequest(`La caisse « ${acc.name} » est clôturée à la date du ${p.date.split("-").reverse().join("/")} : opération impossible à cette date.`);
+  if (last.length) throw badRequest(`La caisse « ${acc.name} » est clôturée à la date du ${p.date.split("-").reverse().join("/")} : opération impossible à cette date.${p.reversesId ? " L'annulation pourra être enregistrée à partir du prochain jour non clôturé." : ""}`);
   const amount = round2(p.amount);
   if (amount === 0) throw badRequest("Montant nul.");
   if (amount < 0 && acc.type === "cash" && !p.skipOverdraftCheck) {
@@ -49,7 +57,7 @@ export async function recordFinTx(tx: Tx, ctx: Ctx, p: {
     if (bal + amount < -0.005) throw badRequest(`Solde insuffisant dans « ${acc.name} » (disponible ${bal.toFixed(2)} ${acc.currency}).`);
   }
   const reference = p.reference ?? (await nextNumber(tx, ctx.tenantId, "fintx", "TRX"));
-  const fxRate = await fxFor(tx, ctx.tenantId, acc.currency);
+  const fxRate = p.fxRate ?? await fxFor(tx, ctx.tenantId, acc.currency, p.date);
   const [row] = await tx.insert(finTransactions).values({
     tenantId: ctx.tenantId, reference, accountId: acc.id, txDate: p.date, kind: p.kind, amount: String(amount), currency: acc.currency, fxRate: String(fxRate),
     category: p.category ?? null, description: p.description ?? null, sourceType: p.sourceType ?? null, sourceId: p.sourceId ?? null,
@@ -75,6 +83,8 @@ export async function reverseFinTx(tx: Tx, ctx: Ctx, sourceType: string, sourceI
 export async function recordPayment(tx: Tx, ctx: Ctx, p: {
   direction: "in" | "out"; partyType: "customer" | "supplier" | "beneficiary"; customerId?: string | null; supplierId?: string | null; beneficiaryId?: string | null;
   saleId?: string | null; supplierInvoiceId?: string | null; accountId: string; amount: number; method?: string; date?: string; notes?: string; label: string;
+  /** Valeur comptable (USD, au taux de la facture) de la créance ou dette soldée ; l'écart avec le taux du paiement est un résultat de change. */
+  bookUsd?: number;
 }) {
   const amount = round2(p.amount);
   if (amount <= 0) throw badRequest("Le montant du paiement doit être positif.");
@@ -84,7 +94,7 @@ export async function recordPayment(tx: Tx, ctx: Ctx, p: {
   const [pay] = await tx.insert(payments).values({
     tenantId: ctx.tenantId, reference, direction: p.direction, partyType: p.partyType, customerId: p.customerId ?? null, supplierId: p.supplierId ?? null,
     beneficiaryId: p.beneficiaryId ?? null, saleId: p.saleId ?? null, supplierInvoiceId: p.supplierInvoiceId ?? null, accountId: acc.id, amount: String(amount),
-    currency: acc.currency, fxRate: String(await fxFor(tx, ctx.tenantId, acc.currency)), method: p.method ?? (acc.type === "cash" ? "cash" : acc.type),
+    currency: acc.currency, fxRate: String(await fxFor(tx, ctx.tenantId, acc.currency, date)), method: p.method ?? (acc.type === "cash" ? "cash" : acc.type),
     paymentDate: date, notes: p.notes ?? null, createdBy: ctx.userId,
   }).returning();
   const kind = p.partyType === "customer" ? "customer_payment" : p.partyType === "supplier" ? "supplier_payment" : "training_payment";
@@ -93,10 +103,13 @@ export async function recordPayment(tx: Tx, ctx: Ctx, p: {
     sourceType: "payment", sourceId: pay.id,
   });
   const treasury = treasuryAccount(acc.type);
-  const counterpart = p.partyType === "customer" ? "411" : p.partyType === "supplier" ? "401" : "706";
+  const counterpart = p.partyType === "customer" ? "@customers" : p.partyType === "supplier" ? "@suppliers" : "@training";
+  const book = p.bookUsd ?? f.usd;
   await postEntry(tx, ctx, {
     journal: "TR", date, label: `${p.label} (${reference})`, sourceType: "payment", sourceId: pay.id,
-    lines: p.direction === "in" ? [{ account: treasury, debit: f.usd }, { account: counterpart, credit: f.usd }] : [{ account: counterpart, debit: f.usd }, { account: treasury, credit: f.usd }],
+    lines: p.direction === "in"
+      ? [{ account: treasury, debit: f.usd }, { account: counterpart, credit: book }, ...fxDifferenceLine(f.usd, book)]
+      : [{ account: counterpart, debit: book }, { account: treasury, credit: f.usd }, ...fxDifferenceLine(book, f.usd)],
   });
   return { payment: pay, usd: f.usd, account: acc };
 }
@@ -127,7 +140,10 @@ export const accountSchema = z.object({
 });
 export async function createAccount(ctx: Ctx, i: z.infer<typeof accountSchema>) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const allowed = (await getConfig(tx, ctx.tenantId)).paymentAccountTypes;
+    if (allowed?.length && !allowed.includes(i.type)) throw badRequest("Ce type de compte n'est pas autorisé dans les paramètres (Administration → Paramètres guidés).");
     const [a] = await tx.insert(accounts).values({ tenantId: ctx.tenantId, name: i.name, type: i.type, currency: i.currency, openingBalance: String(i.openingBalance) }).returning();
+    if (i.openingBalance > 0) await postOpeningEntry(tx, ctx, a, toUsd(i.openingBalance, await fxFor(tx, ctx.tenantId, i.currency)), today());
     await audit(tx, ctx, "create", "account", a.id, i);
     return a;
   });
@@ -161,18 +177,22 @@ export async function listTransactions(ctx: Ctx, q: { accountId?: string; from?:
 export const expenseSchema = z.object({
   date: dateStr.optional(), category: z.enum(["raw_materials", "packaging", "transport", "salaries", "electricity", "water", "rent", "maintenance", "communication", "administration", "other"]),
   description: z.string().min(2), amount: z.number().positive(), accountId: z.string().uuid(), supplierId: z.string().uuid().optional(),
-  productionRelated: z.boolean().default(false), productionId: z.string().uuid().optional(), idempotencyKey: z.string().optional(),
+  productionRelated: z.boolean().default(false), productionId: z.string().uuid().optional(), receiptRef: z.string().trim().max(120).optional(), idempotencyKey: z.string().optional(),
 });
 export async function createExpense(ctx: Ctx, i: z.infer<typeof expenseSchema>) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "expense", i.idempotencyKey);
     if (idem.replay) return (await tx.select().from(expenses).where(eq(expenses.id, idem.resultId ?? "")))[0] ?? { replay: true };
     const date = i.date ?? today();
-    const reference = await nextNumber(tx, ctx.tenantId, "expense", "DEP");
     const acc = await getAccount(tx, ctx.tenantId, i.accountId);
+    const fxRate = await fxFor(tx, ctx.tenantId, acc.currency, date);
+    const config = await getConfig(tx, ctx.tenantId);
+    requireApproval(ctx, toUsd(i.amount, fxRate), config.expenseApprovalThreshold, "Dépense");
+    if (config.expenseReceiptThreshold && toUsd(i.amount, fxRate) > config.expenseReceiptThreshold && !i.receiptRef) throw badRequest(`Justificatif obligatoire au-dessus de ${config.expenseReceiptThreshold} $ : indiquez la référence de la pièce.`);
+    const reference = await nextNumber(tx, ctx.tenantId, "expense", "DEP");
     const [e] = await tx.insert(expenses).values({
       tenantId: ctx.tenantId, reference, expenseDate: date, category: i.category, description: i.description, amount: String(i.amount), currency: acc.currency,
-      fxRate: String(await fxFor(tx, ctx.tenantId, acc.currency)), accountId: acc.id, supplierId: i.supplierId ?? null, productionId: i.productionId ?? null,
+      fxRate: String(fxRate), accountId: acc.id, supplierId: i.supplierId ?? null, productionId: i.productionId ?? null, receiptRef: i.receiptRef ?? null,
       productionRelated: i.productionRelated || !!i.productionId, createdBy: ctx.userId,
     }).returning();
     const f = await recordFinTx(tx, ctx, { accountId: acc.id, date, kind: "expense", amount: -i.amount, category: i.category, description: i.description, sourceType: "expense", sourceId: e.id, reference });
@@ -214,38 +234,58 @@ export async function listExpenses(ctx: Ctx, q: { from?: string; to?: string; ca
   });
 }
 
-export const incomeSchema = z.object({ date: dateStr.optional(), description: z.string().min(2), amount: z.number().positive(), accountId: z.string().uuid(), category: z.string().default("Autre recette") });
+export const incomeSchema = z.object({ date: dateStr.optional(), description: z.string().min(2), amount: z.number().positive(), accountId: z.string().uuid(), category: z.string().default("Autre recette"), idempotencyKey: z.string().optional() });
 export async function createIncome(ctx: Ctx, i: z.infer<typeof incomeSchema>) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "income", i.idempotencyKey);
+    if (idem.replay) return (await tx.select().from(finTransactions).where(eq(finTransactions.id, idem.resultId ?? "")))[0];
     const date = i.date ?? today();
     const f = await recordFinTx(tx, ctx, { accountId: i.accountId, date, kind: "income", amount: i.amount, category: i.category, description: i.description, reference: await nextNumber(tx, ctx.tenantId, "income", "REV") });
     await postEntry(tx, ctx, {
       journal: "TR", date, label: `Recette ${f.tx.reference} — ${i.description}`, sourceType: "income", sourceId: f.tx.id,
-      lines: [{ account: treasuryAccount(f.account.type), debit: f.usd }, { account: "758", credit: f.usd }],
+      lines: [{ account: treasuryAccount(f.account.type), debit: f.usd }, { account: "@income.other", credit: f.usd }],
     });
     await audit(tx, ctx, "create", "income", f.tx.id, { amount: i.amount });
+    await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "income", i.idempotencyKey, f.tx.id);
     return f.tx;
   });
 }
 
-export const transferSchema = z.object({ date: dateStr.optional(), fromAccountId: z.string().uuid(), toAccountId: z.string().uuid(), amount: z.number().positive(), description: z.string().optional() });
+export const transferSchema = z.object({ date: dateStr.optional(), fromAccountId: z.string().uuid(), toAccountId: z.string().uuid(), amount: z.number().positive(), description: z.string().optional(),
+  receivedAmount: z.number().positive().optional(), confirmRate: z.boolean().optional(), idempotencyKey: z.string().optional() });
+/** Transfert interne ou change entre deux devises : ni recette ni dépense. Pour un change, le montant reçu fixe le taux réel. */
 export async function createTransfer(ctx: Ctx, i: z.infer<typeof transferSchema>) {
   if (i.fromAccountId === i.toAccountId) throw badRequest("Les comptes source et destination doivent être différents.");
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "transfer", i.idempotencyKey);
+    if (idem.replay) return { replay: true, groupId: idem.resultId };
+    // Verrouillage dans un ordre fixe : deux transferts croisés ne peuvent pas se bloquer mutuellement.
+    for (const id of [i.fromAccountId, i.toAccountId].sort()) await getAccount(tx, ctx.tenantId, id, true);
     const from = await getAccount(tx, ctx.tenantId, i.fromAccountId);
     const to = await getAccount(tx, ctx.tenantId, i.toAccountId);
-    if (from.currency !== to.currency) throw badRequest("Un transfert interne exige deux comptes de même devise (utilisez un change séparé).");
     const date = i.date ?? today();
+    const exchange = from.currency !== to.currency;
+    if (exchange && !i.receivedAmount) throw badRequest(`Change ${from.currency} → ${to.currency} : indiquez le montant reçu.`);
+    const received = exchange ? i.receivedAmount! : i.amount;
+    let fxRate: number | undefined;
+    if (exchange) {
+      fxRate = Math.round((from.currency === "USD" ? received / i.amount : i.amount / received) * 10000) / 10000;
+      const reference = await fxFor(tx, ctx.tenantId, "CDF", date);
+      if (Math.abs(fxRate / reference - 1) > 0.2 && !i.confirmRate) throw badRequest(`Taux obtenu inhabituel : ${fxRate} CDF pour 1 $ (référence ${reference}). Vérifiez les montants, ou cochez la confirmation du taux.`);
+    }
+    const rateOf = (currency: string) => (exchange && currency !== "USD" ? fxRate : undefined);
     const groupId = crypto.randomUUID();
     const base = await nextNumber(tx, ctx.tenantId, "transfer", "TRF");
-    const desc = i.description ?? `Transfert ${from.name} → ${to.name}`;
-    const out = await recordFinTx(tx, ctx, { accountId: from.id, date, kind: "transfer_out", amount: -i.amount, description: desc, groupId, reference: `${base}-S`, sourceType: "transfer", sourceId: groupId });
-    await recordFinTx(tx, ctx, { accountId: to.id, date, kind: "transfer_in", amount: i.amount, description: desc, groupId, reference: `${base}-E`, sourceType: "transfer", sourceId: groupId });
+    const desc = `${i.description ?? `${exchange ? "Change" : "Transfert"} ${from.name} → ${to.name}`}${exchange ? ` (taux ${fxRate} CDF pour 1 $)` : ""}`;
+    const out = await recordFinTx(tx, ctx, { accountId: from.id, date, kind: "transfer_out", amount: -i.amount, description: desc, groupId, reference: `${base}-S`, sourceType: "transfer", sourceId: groupId, fxRate: rateOf(from.currency) });
+    const into = await recordFinTx(tx, ctx, { accountId: to.id, date, kind: "transfer_in", amount: received, description: desc, groupId, reference: `${base}-E`, sourceType: "transfer", sourceId: groupId, fxRate: rateOf(to.currency) });
+    const usd = from.currency === "USD" ? out.usd : into.usd;
     await postEntry(tx, ctx, {
       journal: "TR", date, label: `${desc} (${base})`, sourceType: "transfer", sourceId: groupId,
-      lines: [{ account: treasuryAccount(to.type), debit: out.usd }, { account: treasuryAccount(from.type), credit: out.usd }],
+      lines: [{ account: treasuryAccount(to.type), debit: usd }, { account: treasuryAccount(from.type), credit: usd }],
     });
-    await audit(tx, ctx, "create", "transfer", groupId, { base, amount: i.amount });
+    await audit(tx, ctx, "create", "transfer", groupId, { base, amount: i.amount, ...(exchange ? { received, fxRate } : {}) });
+    await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "transfer", i.idempotencyKey, groupId);
     return { reference: base, groupId };
   });
 }
@@ -254,7 +294,8 @@ export const closureSchema = z.object({ accountId: z.string().uuid(), date: date
 export async function closeDay(ctx: Ctx, i: z.infer<typeof closureSchema>) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const date = i.date ?? today();
-    const acc = await getAccount(tx, ctx.tenantId, i.accountId);
+    if (date > today()) throw badRequest("Une clôture ne peut pas être datée dans le futur.");
+    const acc = await getAccount(tx, ctx.tenantId, i.accountId, true);
     const later = await tx.select().from(cashClosures).where(and(eq(cashClosures.accountId, acc.id), sql`${cashClosures.closureDate} >= ${date}::date`));
     if (later.length) throw new AppError("Cette date est déjà clôturée (ou une clôture plus récente existe).", 409, "CONFLICT");
     const expected = await accountBalance(tx, ctx.tenantId, acc.id, date);
@@ -268,10 +309,27 @@ export async function closeDay(ctx: Ctx, i: z.infer<typeof closureSchema>) {
     return c;
   });
 }
+/** Mouvements depuis la clôture précédente : ils expliquent le solde théorique (jour, semaine ou mois selon le rythme des clôtures). */
+const closureDetail = (accountId: ReturnType<typeof sql>, date: ReturnType<typeof sql>) => sql`
+  select a.opening_balance + coalesce(sum(t.amount) filter (where t.tx_date <= p.d), 0) as opening,
+    coalesce(sum(t.amount) filter (where t.amount > 0 and t.kind <> 'transfer_in' and t.tx_date > p.d), 0) as inflows,
+    coalesce(-sum(t.amount) filter (where t.amount < 0 and t.kind <> 'transfer_out' and t.tx_date > p.d), 0) as outflows,
+    coalesce(sum(t.amount) filter (where t.kind = 'transfer_in' and t.tx_date > p.d), 0) as transfers_in,
+    coalesce(-sum(t.amount) filter (where t.kind = 'transfer_out' and t.tx_date > p.d), 0) as transfers_out
+  from accounts a cross join (select coalesce(max(closure_date), '0001-01-01'::date) as d from cash_closures where account_id = ${accountId} and closure_date < ${date}) p
+  left join fin_transactions t on t.account_id = a.id and t.tx_date <= ${date} where a.id = ${accountId} group by a.id, p.d`;
+const detailOf = (r: Record<string, string>) => ({ opening: num(r.opening), inflows: num(r.inflows), outflows: num(r.outflows), transfersIn: num(r.transfers_in), transfersOut: num(r.transfers_out) });
+export async function closurePreview(ctx: Ctx, accountId: string, date: string) {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const account = await getAccount(tx, ctx.tenantId, accountId);
+    const d = detailOf((await tx.execute(closureDetail(sql`${account.id}::uuid`, sql`${dateStr.parse(date)}::date`))).rows[0] as Record<string, string>);
+    return { ...d, currency: account.currency, expected: await accountBalance(tx, ctx.tenantId, account.id, date) };
+  });
+}
 export async function listClosures(ctx: Ctx) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
-    const r = await tx.execute(sql`select c.*, a.name as account_name, a.currency from cash_closures c join accounts a on a.id = c.account_id where c.tenant_id = ${ctx.tenantId} order by c.closure_date desc limit 100`);
-    return r.rows;
+    const r = await tx.execute(sql`select c.*, a.name as account_name, a.currency, d.* from cash_closures c join accounts a on a.id = c.account_id cross join lateral (${closureDetail(sql`c.account_id`, sql`c.closure_date`)}) d where c.tenant_id = ${ctx.tenantId} order by c.closure_date desc limit 100`);
+    return (r.rows as Record<string, string>[]).map((x) => ({ ...x, ...detailOf(x) }));
   });
 }
 

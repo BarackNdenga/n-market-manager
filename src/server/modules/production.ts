@@ -5,7 +5,7 @@
 import { z } from "zod";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { withTenant, type Tx } from "@/server/db/tx";
-import { lots, productionConsumptions, productions, products, qualityChecks, qualitySpecs, recipeItems, recipes, users } from "@/db/schema";
+import { lots, productionConsumptions, productions, products, qualityChecks, qualitySpecs, recipeItems, recipes, recipeVersions, users, type RecipeSnapshot } from "@/db/schema";
 import { audit, badRequest, claimIdempotency, conflict, lockProducts, nextNumber, notFound, num, round2, round3, setIdempotencyResult, today, type Ctx } from "@/server/lib/core";
 import { computeProductionCost, marginRatePct, requiredPrice, unitMargin, yieldPct } from "@/lib/cost-engine";
 import { postEntry, stockAccount } from "./accounting";
@@ -34,11 +34,23 @@ async function checkRecipeProducts(tx: Tx, tenantId: string, productId: string |
     if (productId && ids.includes(productId)) throw badRequest("Un produit ne peut pas être son propre ingrédient.");
   }
 }
+async function currentSnapshot(tx: Tx, rec: typeof recipes.$inferSelect): Promise<RecipeSnapshot> {
+  const items = await tx.execute(sql`select i.product_id as "productId", p.name, p.unit, p.kind, i.qty from recipe_items i join products p on p.id = i.product_id where i.recipe_id = ${rec.id} order by p.name`);
+  return { name: rec.name, outputQty: rec.outputQty, instructions: rec.instructions, items: items.rows as RecipeSnapshot["items"] };
+}
+/** Enregistre la composition actuelle comme version immuable. */
+async function saveRecipeVersion(tx: Tx, ctx: Ctx, rec: typeof recipes.$inferSelect) {
+  await tx.insert(recipeVersions).values({ tenantId: ctx.tenantId, recipeId: rec.id, version: rec.version, snapshot: await currentSnapshot(tx, rec), createdByName: ctx.userName });
+}
+export async function recipeVersionsList(ctx: Ctx, recipeId: string) {
+  return withTenant(ctx.tenantId, ctx.workspaceId, (tx) => tx.select().from(recipeVersions).where(and(eq(recipeVersions.recipeId, recipeId), eq(recipeVersions.tenantId, ctx.tenantId))).orderBy(desc(recipeVersions.version)));
+}
 export async function createRecipe(ctx: Ctx, i: z.infer<typeof recipeSchema>) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     await checkRecipeProducts(tx, ctx.tenantId, i.productId, i.items);
     const [r] = await tx.insert(recipes).values({ tenantId: ctx.tenantId, name: i.name, productId: i.productId, outputQty: String(i.outputQty), instructions: i.instructions ?? null }).returning();
     await tx.insert(recipeItems).values(i.items.map((x) => ({ tenantId: ctx.tenantId, recipeId: r.id, productId: x.productId, qty: String(x.qty) })));
+    await saveRecipeVersion(tx, ctx, r);
     await audit(tx, ctx, "create", "recipe", r.id);
     return r;
   });
@@ -52,23 +64,27 @@ export async function updateRecipe(ctx: Ctx, id: string, i: z.infer<typeof recip
     if (i.outputQty) patch.outputQty = String(i.outputQty);
     if (i.instructions !== undefined) patch.instructions = i.instructions ?? null;
     if (i.active !== undefined) patch.active = i.active;
+    const [before] = await tx.select().from(recipes).where(and(eq(recipes.id, id), eq(recipes.tenantId, ctx.tenantId))).for("update");
+    if (!before) throw notFound("Recette introuvable");
+    // Activer/désactiver n'est pas une nouvelle version ; changer la composition ou les consignes en est une.
+    const newVersion = Boolean(i.items || patch.name || patch.productId || patch.outputQty || i.instructions !== undefined);
+    if (newVersion) patch.version = before.version + 1;
     const [r] = Object.keys(patch).length
       ? await tx.update(recipes).set(patch).where(and(eq(recipes.id, id), eq(recipes.tenantId, ctx.tenantId))).returning()
       : await tx.select().from(recipes).where(and(eq(recipes.id, id), eq(recipes.tenantId, ctx.tenantId)));
-    if (!r) throw notFound("Recette introuvable");
     if (i.items) {
-      // Les productions passées conservent leurs consommations réelles : on peut remplacer la composition.
       await tx.delete(recipeItems).where(eq(recipeItems.recipeId, id));
       await tx.insert(recipeItems).values(i.items.map((x) => ({ tenantId: ctx.tenantId, recipeId: id, productId: x.productId, qty: String(x.qty) })));
     }
-    await audit(tx, ctx, "update", "recipe", id);
+    if (newVersion) await saveRecipeVersion(tx, ctx, r);
+    await audit(tx, ctx, "update", "recipe", id, { version: r.version });
     return r;
   });
 }
 export async function listRecipes(ctx: Ctx, all = false) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
-      select r.id, r.name, r.product_id, r.output_qty, r.instructions, r.active, p.name as product_name, p.unit as product_unit,
+      select r.id, r.name, r.product_id, r.output_qty, r.instructions, r.active, r.version, p.name as product_name, p.unit as product_unit,
         coalesce((select json_agg(json_build_object('productId', i.product_id, 'name', ip.name, 'unit', ip.unit, 'kind', ip.kind, 'qty', i.qty, 'unitCost', ip.purchase_price) order by ip.name)
           from recipe_items i join products ip on ip.id = i.product_id where i.recipe_id = r.id), '[]') as items
       from recipes r join products p on p.id = r.product_id where r.tenant_id = ${ctx.tenantId} and (${all} or r.active = true) order by r.name`);
@@ -93,11 +109,55 @@ export async function createProduction(ctx: Ctx, i: z.infer<typeof productionSch
     }
     const number = await nextNumber(tx, ctx.tenantId, "production", "PRD");
     const [p] = await tx.insert(productions).values({
-      tenantId: ctx.tenantId, number, recipeId: rec.id, productId: rec.productId, plannedDate: i.plannedDate ?? today(), responsibleId, responsibleName,
+      tenantId: ctx.tenantId, number, recipeId: rec.id, recipeVersion: rec.version, recipeSnapshot: await currentSnapshot(tx, rec), productId: rec.productId, plannedDate: i.plannedDate ?? today(), responsibleId, responsibleName,
       plannedQty: String(i.plannedQty), notes: i.notes ?? null, createdBy: ctx.userId,
     }).returning();
     await audit(tx, ctx, "create", "production", p.id, { number });
     return p;
+  });
+}
+
+/** Composition applicable à un ordre : celle figée à sa création (à défaut, pour les anciens ordres, la recette actuelle). */
+async function orderRecipe(tx: Tx, p: typeof productions.$inferSelect): Promise<RecipeSnapshot> {
+  if (p.recipeSnapshot) return p.recipeSnapshot;
+  const [rec] = await tx.select().from(recipes).where(eq(recipes.id, p.recipeId));
+  return currentSnapshot(tx, rec);
+}
+async function needsFor(tx: Tx, ctx: Ctx, p: typeof productions.$inferSelect) {
+  const recipe = await orderRecipe(tx, p);
+  const factor = num(p.plannedQty) / num(recipe.outputQty);
+  const location = await getMainLocation(tx, ctx.tenantId);
+  const ids = recipe.items.map((x) => x.productId);
+  const stock = ids.length ? (await tx.execute(sql`
+    select p.id, p.purchase_price, coalesce((select sum(m.qty) from stock_movements m join lots l on l.id = m.lot_id
+      where m.product_id = p.id and m.location_id = ${location.id} and l.quality_status = 'approved' and (l.expiry_date is null or l.expiry_date >= ${today()}::date)), 0) as available
+    from products p where p.tenant_id = ${ctx.tenantId} and ${sql`p.id in ${ids}`}`)).rows as { id: string; available: string; purchase_price: string }[] : [];
+  const lines = recipe.items.map((x) => {
+    const s = stock.find((r) => r.id === x.productId);
+    const required = round3(num(x.qty) * factor), available = round3(num(s?.available));
+    const missing = round3(Math.max(0, required - available));
+    return { productId: x.productId, name: x.name, unit: x.unit, required, available, missing, unitCost: num(s?.purchase_price), missingValue: round2(missing * num(s?.purchase_price)) };
+  });
+  return { lines, ready: lines.every((l) => l.missing <= 0), missingValue: round2(lines.reduce((t, l) => t + l.missingValue, 0)) };
+}
+/** Besoins en matières et emballages d'un ordre, comparés au stock utilisable (approuvé, non périmé). */
+export async function productionNeeds(ctx: Ctx, id: string) {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const [p] = await tx.select().from(productions).where(and(eq(productions.id, id), eq(productions.tenantId, ctx.tenantId)));
+    if (!p) throw notFound("Production introuvable");
+    return needsFor(tx, ctx, p);
+  });
+}
+export const cancelProductionSchema = z.object({ reason: z.string().trim().min(5, "Un motif justifié est obligatoire") });
+/** Annulation avant clôture : aucune matière n'est encore sortie du stock, il n'y a donc rien à contre-passer. */
+export async function cancelProduction(ctx: Ctx, id: string, reason: string) {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const [p] = await tx.select().from(productions).where(and(eq(productions.id, id), eq(productions.tenantId, ctx.tenantId))).for("update");
+    if (!p) throw notFound("Production introuvable");
+    if (!["planned", "in_progress"].includes(p.status)) throw conflict("Seule une production planifiée ou en cours peut être annulée.");
+    await tx.update(productions).set({ status: "cancelled", notes: `${p.notes ?? ""}\nAnnulée : ${reason}`.trim() }).where(eq(productions.id, id));
+    await audit(tx, ctx, "cancel", "production", id, { reason });
+    return { ok: true };
   });
 }
 
@@ -107,6 +167,8 @@ export async function startProduction(ctx: Ctx, id: string, i: z.infer<typeof st
     const [p] = await tx.select().from(productions).where(and(eq(productions.id, id), eq(productions.tenantId, ctx.tenantId))).for("update");
     if (!p) throw notFound("Production introuvable");
     if (p.status !== "planned") throw conflict("Seule une production planifiée peut être démarrée.");
+    const missing = (await needsFor(tx, ctx, p)).lines.filter((l) => l.missing > 0);
+    if (missing.length) throw badRequest(`Stock insuffisant pour démarrer : ${missing.map((l) => `${l.name} (manque ${l.missing} ${l.unit})`).join(", ")}.`);
     await tx.update(productions).set({ status: "in_progress", params: i.params }).where(eq(productions.id, id));
     await audit(tx, ctx, "start", "production", id);
     return { ok: true };
@@ -130,10 +192,9 @@ export async function completeProduction(ctx: Ctx, id: string, i: z.infer<typeof
     const [prod] = await tx.select().from(productions).where(and(eq(productions.id, id), eq(productions.tenantId, ctx.tenantId))).for("update");
     if (!prod) throw notFound("Production introuvable");
     if (!["planned", "in_progress"].includes(prod.status)) throw conflict("Cette production a déjà été validée (double validation refusée).");
-    const [rec] = await tx.select().from(recipes).where(eq(recipes.id, prod.recipeId));
-    const rItems = await tx.select().from(recipeItems).where(eq(recipeItems.recipeId, prod.recipeId));
+    const rec = await orderRecipe(tx, prod);
     const factor = num(prod.plannedQty) / num(rec.outputQty);
-    const consumptions = i.consumptions ?? rItems.map((x) => ({ productId: x.productId, qty: round3(num(x.qty) * factor) }));
+    const consumptions = i.consumptions ?? rec.items.map((x) => ({ productId: x.productId, qty: round3(num(x.qty) * factor) }));
     if (!consumptions.length) throw badRequest("Aucune matière à consommer.");
     const out = await tx.select().from(products).where(eq(products.id, prod.productId)).then((r) => r[0]);
     await lockProducts(tx, ctx.tenantId, [...consumptions.map((c) => c.productId), prod.productId]);
@@ -186,7 +247,7 @@ export async function completeProduction(ctx: Ctx, id: string, i: z.infer<typeof
     const credited = round2(credits.reduce((s, c) => s + c.credit, 0));
     await postEntry(tx, ctx, {
       journal: "OD", date, label: `Production ${prod.number} — lot ${lot.lotNumber}`, sourceType: "production", sourceId: id,
-      lines: [{ account: stockAccount(out.kind), debit: total }, ...credits, { account: "736", credit: round2(total - credited) }],
+      lines: [{ account: stockAccount(out.kind), debit: total }, ...credits, { account: "@stock.variation", ...(total >= credited ? { credit: round2(total - credited) } : { debit: round2(credited - total) }) }],
     });
     await audit(tx, ctx, "complete", "production", id, { lot: lot.lotNumber, unitCost: cost.unitCost });
     await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "production.complete", i.idempotencyKey, lot.id);
@@ -250,14 +311,14 @@ export async function getProduction(ctx: Ctx, id: string) {
     if (!p) throw notFound("Production introuvable");
     const [prod] = await tx.select().from(products).where(eq(products.id, p.productId));
     const [rec] = await tx.select().from(recipes).where(eq(recipes.id, p.recipeId));
-    const recItems = await tx.execute(sql`select ip.name, ip.unit, ip.kind, i.qty from recipe_items i join products ip on ip.id = i.product_id where i.recipe_id = ${p.recipeId} order by ip.name`);
+    const applied = await orderRecipe(tx, p);
     const cons = await tx.execute(sql`
       select c.qty, c.unit_cost, pr.name as product_name, pr.unit, l.lot_number, l.supplier_lot_ref, l.expiry_date, s.name as supplier_name
       from production_consumptions c join products pr on pr.id = c.product_id join lots l on l.id = c.lot_id left join suppliers s on s.id = l.supplier_id
       where c.production_id = ${id} order by pr.name`);
     const checks = await tx.select().from(qualityChecks).where(eq(qualityChecks.productionId, id)).orderBy(desc(qualityChecks.checkedAt));
     const specs = await tx.select().from(qualitySpecs).where(and(eq(qualitySpecs.tenantId, ctx.tenantId), eq(qualitySpecs.active, true)));
-    return { production: p, product: prod, recipe: rec, recipeItems: recItems.rows, consumptions: cons.rows, checks, specs: specs.filter((s) => !s.productId || s.productId === p.productId) };
+    return { production: p, product: prod, recipe: rec, recipeItems: applied.items, consumptions: cons.rows, checks, specs: specs.filter((s) => !s.productId || s.productId === p.productId) };
   });
 }
 

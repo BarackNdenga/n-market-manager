@@ -1,9 +1,10 @@
 "use client";
 import { useState } from "react";
 import Link from "next/link";
+import { Warehouse } from "lucide-react";
 import { ArrowLeftRight, ClipboardCheck, MinusCircle, SlidersHorizontal } from "lucide-react";
 import { api, qstr, useApi, useCan, useToast } from "@/lib/client";
-import { Badge, Button, DataTable, FormModal, PageHeader, Select, StatusBadge, Tabs, Modal, ErrorBox, Field, inputCls } from "@/components/ui";
+import { Badge, Button, Card, DataTable, FormModal, PageHeader, Select, StatusBadge, Tabs, Modal, ErrorBox, Field, inputCls } from "@/components/ui";
 import { fmtDate, fmtMoney, fmtNum, KIND_LABELS, MOVEMENT_LABELS } from "@/lib/format";
 
 type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -17,7 +18,7 @@ export default function StockPage() {
   const locs = useApi<R[]>("/stock/locations");
   const products = useApi<R[]>("/products");
   const allLots = useApi<R[]>("/stock/lots?inStock=1");
-  const [modal, setModal] = useState<"adjust" | "loss" | "transfer" | "inventory" | null>(null);
+  const [modal, setModal] = useState<"adjust" | "loss" | "warehouse" | "transfer" | "inventory" | null>(null);
   const manage = can("stock.manage");
   const [transferKey, setTransferKey] = useState("");
   const [inventoryKey, setInventoryKey] = useState("");
@@ -29,11 +30,13 @@ export default function StockPage() {
   return (
     <div>
       <PageHeader title="Stocks" subtitle="Stock disponible = entrées − sorties, calculé sur l'historique immuable des mouvements" actions={manage && <>
+        <Button variant="secondary" onClick={() => setModal("warehouse")}><Warehouse className="h-4 w-4" />Entrepôt</Button>
         <Button variant="secondary" onClick={() => setModal("adjust")}><SlidersHorizontal className="h-4 w-4" />Ajustement</Button>
         <Button variant="secondary" onClick={() => setModal("loss")}><MinusCircle className="h-4 w-4" />Perte</Button>
         <Button variant="secondary" onClick={() => setModal("transfer")}><ArrowLeftRight className="h-4 w-4" />Transfert</Button>
         <Button onClick={() => { setInventoryKey(crypto.randomUUID()); setModal("inventory"); }}><ClipboardCheck className="h-4 w-4" />Inventaire</Button></>} />
-      <Tabs value={tab} onChange={setTab} tabs={[{ id: "levels", label: "Niveaux de stock" }, { id: "lots", label: "Lots et péremptions" }, { id: "moves", label: "Historique des mouvements" }]} />
+      <Tabs value={tab} onChange={setTab} tabs={[{ id: "levels", label: "Niveaux de stock" }, { id: "lots", label: "Lots et péremptions" }, { id: "packaging", label: "Emballages et consignes" }, { id: "moves", label: "Historique des mouvements" }]} />
+      {tab === "packaging" && <PackagingTab manage={manage} onChange={refresh} />}
       {tab === "levels" && <DataTable<R> loading={levels.loading} rows={levels.data} searchKeys={["name", "sku"]} toolbar={<Select value={kind} onChange={setKind} placeholder="Tous les types" options={Object.entries(KIND_LABELS).map(([value, label]) => ({ value, label }))} />} columns={[
         { key: "name", label: "Produit", render: (r) => <div><div className="font-medium text-navy-900">{r.name}</div><div className="text-xs text-slate-500">{r.sku} · {KIND_LABELS[r.kind]}</div></div> },
         { key: "warehouseQty", label: "Entrepôt", align: "right", render: (r) => fmtNum(r.warehouseQty) }, { key: "posQty", label: "Points de vente", align: "right", render: (r) => fmtNum(r.posQty), hideOnMobile: true },
@@ -50,11 +53,15 @@ export default function StockPage() {
         { key: "qty", label: "Quantité", align: "right", render: (r) => <span className={Number(r.qty) < 0 ? "text-red-600" : "text-emerald-600"}>{Number(r.qty) > 0 ? "+" : ""}{fmtNum(r.qty)}</span> }, { key: "reason", label: "Motif", hideOnMobile: true }]} />}
 
       <FormModal open={modal === "adjust" || modal === "loss"} onClose={() => setModal(null)} title={modal === "loss" ? "Déclarer une perte" : "Ajustement de stock"}
-        fields={[{ name: "productId", label: "Produit", type: "select", required: true, options: po }, { name: "locationId", label: "Emplacement", type: "select", options: lo, help: "Par défaut : entrepôt principal" },
+        initial={{ type: "adjustment" }}
+        fields={[...(modal === "adjust" ? [{ name: "type", label: "Nature", type: "select" as const, required: true, options: [{ value: "adjustment", label: "Correction d'écart" }, { value: "opening", label: "Stock initial (reprise)" }], help: "Le stock initial n'est ni un gain ni une perte" }] : []),
+          { name: "productId", label: "Produit", type: "select", required: true, options: po }, { name: "locationId", label: "Emplacement", type: "select", options: lo, help: "Par défaut : entrepôt principal" },
           { name: "qty", label: modal === "loss" ? "Quantité perdue" : "Quantité (+ entrée, − sortie)", type: "number", required: true },
           ...(modal === "adjust" ? [{ name: "unitCost", label: "Coût unitaire (USD, si entrée)", type: "number" as const }, { name: "expiryDate", label: "Péremption (si entrée)", type: "date" as const }] : []),
           { name: "reason", label: "Motif (obligatoire)", type: "textarea", required: true }]}
-        onSubmit={async (v) => { await api("/stock/adjust", { body: { ...v, type: modal === "loss" ? "loss" : "adjustment", idempotencyKey: crypto.randomUUID() } }); toast("Mouvement enregistré"); refresh(); }} />
+        onSubmit={async (v, idempotencyKey) => { await api("/stock/adjust", { body: { ...v, type: modal === "loss" ? "loss" : v.type, idempotencyKey } }); toast("Mouvement enregistré"); refresh(); }} />
+      <FormModal open={modal === "warehouse"} onClose={() => setModal(null)} title="Ajouter un entrepôt" fields={[{ name: "name", label: "Nom", required: true, span: 2, help: "Achats et production passent toujours par l'entrepôt principal ; utilisez ensuite un transfert." }]}
+        onSubmit={async (v) => { await api("/stock/locations", { body: v }); toast("Entrepôt ajouté"); locs.reload(); }} />
       <FormModal open={modal === "transfer"} onClose={() => setModal(null)} title="Transfert entre emplacements"
         fields={[{ name: "productId", label: "Produit", type: "select", required: true, options: po }, { name: "fromLocationId", label: "De", type: "select", required: true, options: lo }, { name: "toLocationId", label: "Vers", type: "select", required: true, options: lo }, { name: "qty", label: "Quantité", type: "number", required: true }]}
         onSubmit={async (v) => { const key = transferKey || crypto.randomUUID(); setTransferKey(key); await api("/stock/transfer", { body: { ...v, idempotencyKey: key } }); setTransferKey(""); toast("Transfert enregistré"); refresh(); }} />
@@ -76,4 +83,27 @@ export default function StockPage() {
       </Modal>
     </div>
   );
+}
+
+const PACKAGING_TYPES: Record<string, string> = { returned: "Retour", broken: "Casse ou perte", opening: "Déjà chez le client" };
+function PackagingTab({ manage, onChange }: { manage: boolean; onChange: () => void }) {
+  const toast = useToast(); const { data, loading, reload } = useApi<{ items: R[]; holders: R[]; movements: R[] }>("/packaging"); const customers = useApi<R[]>(manage ? "/customers" : null);
+  const [type, setType] = useState<string | null>(null); const [cancel, setCancel] = useState<R | null>(null);
+  const tracked = (data?.items ?? []).filter((i) => i.returnableSince); const n = (key: string, label: string) => ({ key, label, align: "right" as const, render: (r: R) => fmtNum(r[key]) });
+  const customerCol = (k: string) => (r: R) => r.returnableSince ? fmtNum(r[k]) : "—";
+  return <div className="space-y-4">
+    <p className="text-sm text-slate-600">Achats, stock et consommations viennent des mouvements ; les bouteilles livrées viennent des ventes. Un retour de bouteilles vides revient en stock : ce n&apos;est ni une vente ni une entrée d&apos;argent.</p>
+    {manage && (tracked.length ? <div className="flex flex-wrap gap-2"><Button onClick={() => setType("returned")}>Enregistrer un retour</Button><Button variant="secondary" onClick={() => setType("broken")}>Casse ou perte chez un client</Button><Button variant="secondary" onClick={() => setType("opening")}>Bouteilles déjà chez un client</Button></div>
+      : !loading && <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Aucun emballage consigné. Dans <Link href="/produits" className="underline">Produits</Link>, ouvrez l&apos;emballage et indiquez la date de début du suivi.</p>)}
+    <DataTable<R> loading={loading} rows={data?.items} searchKeys={["name"]} empty="Aucun emballage dans le catalogue." columns={[{ key: "name", label: "Emballage" }, n("purchased", "Achetés"), n("available", "Disponibles"), n("assigned", "Affectés"), n("consumed", "Consommés"),
+      { key: "delivered", label: "Livrés", align: "right", render: customerCol("delivered") }, { key: "returned", label: "Retournés", align: "right", render: customerCol("returned") }, n("broken", "Cassés, perdus"), { key: "atCustomers", label: "Chez les clients", align: "right", render: (r) => <b>{customerCol("atCustomers")(r)}</b> }]} />
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <Card title="À récupérer, par client"><DataTable<R> rows={data?.holders ?? []} empty="Aucun emballage à récupérer." columns={[{ key: "customerName", label: "Client" }, { key: "productName", label: "Emballage" }, n("remaining", "Reste")]} /></Card>
+      <Card title="Derniers retours et pertes"><DataTable<R> rows={data?.movements ?? []} empty="Aucun mouvement." columns={[{ key: "movementDate", label: "Date", render: (r) => fmtDate(r.movementDate) }, { key: "customerName", label: "Client" }, { key: "type", label: "Nature", render: (r) => PACKAGING_TYPES[r.type] }, n("qty", "Quantité"),
+        { key: "a", label: "", align: "right", render: (r) => r.reversesId || r.cancelled ? <Badge tone="amber">{r.reversesId ? "Annulation" : "Annulé"}</Badge> : manage && <Button size="sm" variant="ghost" onClick={() => setCancel(r)}>Annuler</Button> }]} /></Card></div>
+    <FormModal open={!!type} onClose={() => setType(null)} title={PACKAGING_TYPES[type ?? "returned"]} initial={{ productId: tracked.length === 1 ? tracked[0].id : "" }} fields={[{ name: "productId", label: "Emballage", type: "select", required: true, options: tracked.map((i) => ({ value: i.id, label: i.name })) },
+      { name: "customerId", label: "Client", type: "select", options: (customers.data ?? []).map((c) => ({ value: c.id, label: c.name })), help: "Vide = ventes sans client identifié." }, { name: "qty", label: "Quantité", type: "number", required: true, help: type === "returned" ? "Seulement les emballages réutilisables : la casse se saisit à part." : undefined }, { name: "date", label: "Date (défaut : aujourd'hui)", type: "date" }, { name: "notes", label: "Notes", span: 2 }]}
+      onSubmit={async (v, idempotencyKey) => { await api("/packaging/movements", { body: { ...v, type, idempotencyKey } }); toast("Mouvement d'emballages enregistré"); reload(); onChange(); }} />
+    <FormModal open={!!cancel} onClose={() => setCancel(null)} title={`Annuler ${cancel?.reference ?? ""}`} submitLabel="Annuler ce mouvement" fields={[{ name: "reason", label: "Motif", required: true, span: 2 }]} onSubmit={async (v) => { await api(`/packaging/movements/${cancel!.id}/cancel`, { body: v }); toast("Mouvement annulé"); reload(); onChange(); }} />
+  </div>;
 }

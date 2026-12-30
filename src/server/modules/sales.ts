@@ -6,8 +6,10 @@ import { z } from "zod";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { withTenant, type Tx } from "@/server/db/tx";
 import { customers, products, saleItemLots, saleItems, saleReturnItems, saleReturns, sales, payments } from "@/db/schema";
-import { audit, badRequest, claimIdempotency, conflict, lockProducts, nextNumber, notFound, num, round2, round3, setIdempotencyResult, toUsd, today, type Ctx } from "@/server/lib/core";
+import { audit, badRequest, claimIdempotency, conflict, forbidden, lockProducts, nextNumber, notFound, num, round2, round3, setIdempotencyResult, toUsd, today, type Ctx } from "@/server/lib/core";
 import { postEntry, reverseSourceEntries, stockAccount } from "./accounting";
+import { getConfig } from "./config";
+import { ownsCustomer } from "./master";
 import { cancelPaymentRecord, fxFor, getAccount, recordPayment } from "./finance";
 import { allocate, getMainLocation, getPosLocation, recordMovement } from "./stock";
 import { getMarketerById, getMarketerForUser, getMarketerLocation } from "./marketers";
@@ -17,10 +19,13 @@ const paymentInput = z.object({ accountId: z.string().uuid(), amount: z.number()
 
 export const saleSchema = z.object({
   customerId: z.string().uuid().nullish(), posId: z.string().uuid().nullish(), marketerId: z.string().uuid().nullish(), saleDate: dateStr.optional(), currency: z.enum(["USD", "CDF"]).default("USD"),
-  mode: z.enum(["sale", "order"]).default("sale"), notes: z.string().nullish(), discount: z.number().min(0).default(0),
+  mode: z.enum(["sale", "order", "quote"]).default("sale"), validUntil: dateStr.optional(), notes: z.string().nullish(), discount: z.number().min(0).default(0),
   items: z.array(z.object({ productId: z.string().uuid(), qty: z.number().positive(), unitPrice: z.number().min(0), discount: z.number().min(0).default(0) })).min(1, "Ajoutez au moins un produit"),
   payment: paymentInput.optional(), idempotencyKey: z.string().optional(),
 });
+
+/** Un marketeur n'accède qu'à ses propres ventes. */
+const ownsSale = (ctx: Ctx, s: { sellerId: string | null }) => ctx.role !== "marketer" || s.sellerId === ctx.userId;
 
 async function customerBalanceUsd(tx: Tx, tenantId: string, customerId: string) {
   const r = await tx.execute(sql`select coalesce(sum(balance / fx_rate), 0) as b from sales where tenant_id = ${tenantId} and customer_id = ${customerId} and status = 'validated'`);
@@ -56,17 +61,30 @@ export async function createSale(ctx: Ctx, i: z.infer<typeof saleSchema>) {
     const subtotal = round2(lineSum);
     if (i.discount > subtotal) throw badRequest("La remise globale dépasse le montant de la vente.");
     const total = round2(subtotal - i.discount);
-    const fx = await fxFor(tx, ctx.tenantId, i.currency);
-    const number = await nextNumber(tx, ctx.tenantId, "sale", "VTE");
+    const saleDate = i.saleDate ?? today();
+    if (saleDate > today()) throw badRequest("Une vente ne peut pas être datée dans le futur.");
+    if (i.mode === "quote" && !i.customerId) throw badRequest("Un devis s'adresse à un client identifié.");
+    if (i.validUntil && i.validUntil < saleDate) throw badRequest("La date de validité ne peut pas précéder la date du devis.");
+    const fx = await fxFor(tx, ctx.tenantId, i.currency, saleDate);
+    // Remise réelle : remises saisies + écart avec le prix du catalogue (un prix abaissé à la main est aussi une remise).
+    const maxDiscount = (await getConfig(tx, ctx.tenantId)).saleDiscountMaxPct;
+    if (maxDiscount && !ctx.permissions.includes("sales.discount")) {
+      const reference = i.items.reduce((s, x) => s + x.qty * Math.max(x.unitPrice, num(prods.find((p) => p.id === x.productId)!.salePrice) * fx), 0);
+      const pct = reference > 0 ? round2((1 - total / reference) * 100) : 0;
+      if (pct > maxDiscount) throw forbidden(`Remise de ${pct} % : le maximum autorisé est ${maxDiscount} %. Demandez à un responsable.`);
+    }
+    const isQuote = i.mode === "quote"; const status = isQuote ? "quote" : "order";
+    const number = isQuote ? await nextNumber(tx, ctx.tenantId, "quote", "DEV") : await nextNumber(tx, ctx.tenantId, "sale", "VTE");
     const [s] = await tx.insert(sales).values({
-      tenantId: ctx.tenantId, number, status: "order", customerId: i.customerId ?? null, posId: i.posId ?? null, sellerId: marketer?.userId ?? ctx.userId, sellerName: marketer?.name ?? ctx.userName,
-      locationId: location.id, saleDate: i.saleDate ?? today(), currency: i.currency, fxRate: String(fx), subtotal: String(subtotal), discountTotal: String(round2(lineDiscounts + i.discount)),
+      tenantId: ctx.tenantId, number, status, quoteNumber: isQuote ? number : null, validUntil: i.validUntil ?? null, customerId: i.customerId ?? null, posId: i.posId ?? null, sellerId: marketer?.userId ?? ctx.userId, sellerName: marketer?.name ?? ctx.userName,
+      commissionType: marketer?.commissionType ?? null, commissionValue: marketer?.commissionValue ?? null, commissionBasePrice: marketer?.basePrice ?? null,
+      locationId: location.id, saleDate, currency: i.currency, fxRate: String(fx), subtotal: String(subtotal), discountTotal: String(round2(lineDiscounts + i.discount)),
       total: String(total), balance: String(total), notes: i.notes ?? null, createdBy: ctx.userId,
     }).returning();
     await tx.insert(saleItems).values(lines.map((l) => ({
       tenantId: ctx.tenantId, saleId: s.id, productId: l.productId, qty: String(l.qty), unitPrice: String(l.unitPrice), discount: String(l.discount), lineTotal: String(l.lineTotal),
     })));
-    let result: { id: string; number: string; invoiceNumber?: string | null; status: string } = { id: s.id, number, status: "order" };
+    let result: { id: string; number: string; invoiceNumber?: string | null; status: string } = { id: s.id, number, status };
     if (i.mode === "sale") {
       const f = await finalizeSale(tx, ctx, s.id, i.payment);
       result = { id: s.id, number, invoiceNumber: f.invoiceNumber, status: "validated" };
@@ -79,7 +97,8 @@ export async function createSale(ctx: Ctx, i: z.infer<typeof saleSchema>) {
 
 async function finalizeSale(tx: Tx, ctx: Ctx, saleId: string, payment?: z.infer<typeof paymentInput>) {
   const [s] = await tx.select().from(sales).where(and(eq(sales.id, saleId), eq(sales.tenantId, ctx.tenantId))).for("update");
-  if (!s) throw notFound("Vente introuvable");
+  if (!s || !ownsSale(ctx, s)) throw notFound("Vente introuvable");
+  if (s.status === "quote") throw conflict("Ce devis doit d'abord être accepté.");
   if (s.status !== "order") throw conflict("Cette vente est déjà validée ou annulée (double validation refusée).");
   const items = await tx.select().from(saleItems).where(eq(saleItems.saleId, saleId));
   const prods = await tx.select().from(products).where(and(eq(products.tenantId, ctx.tenantId), sql`${products.id} in ${items.map((x) => x.productId)}`));
@@ -120,16 +139,17 @@ async function finalizeSale(tx: Tx, ctx: Ctx, saleId: string, payment?: z.infer<
     const acct = stockAccount(prod.kind);
     cogsByAccount.set(acct, (cogsByAccount.get(acct) ?? 0) + itemCost);
   }
-  costTotal = round2(costTotal);
+  const cogsCredits = [...cogsByAccount].map(([account, v]) => ({ account, credit: round2(v) }));
+  costTotal = round2(cogsCredits.reduce((t, c) => t + c.credit, 0));
   const invoiceNumber = await nextNumber(tx, ctx.tenantId, "invoice", "FAC");
   const totalUsd = toUsd(total, fx);
   await postEntry(tx, ctx, {
     journal: "VT", date: s.saleDate, label: `Facture ${invoiceNumber} (${s.number})`, sourceType: "sale", sourceId: saleId,
-    lines: [{ account: "411", debit: totalUsd }, { account: "702", credit: totalUsd }],
+    lines: [{ account: "@customers", debit: totalUsd }, { account: "@sales", credit: totalUsd }],
   });
   await postEntry(tx, ctx, {
     journal: "VT", date: s.saleDate, label: `Coût des ventes ${invoiceNumber}`, sourceType: "sale", sourceId: saleId,
-    lines: [{ account: "736", debit: costTotal }, ...[...cogsByAccount].map(([account, v]) => ({ account, credit: round2(v) }))],
+    lines: [{ account: "@stock.variation", debit: round2(cogsCredits.reduce((t, c) => t + c.credit, 0)) }, ...cogsCredits],
   });
   await tx.update(sales).set({ status: "validated", invoiceNumber, costTotal: String(costTotal), paid: "0", balance: String(total), paymentMethod: payment?.method ?? (payAmount > 0 ? "cash" : "credit") }).where(eq(sales.id, saleId));
   if (payment && payAmount > 0) await applyPayment(tx, ctx, saleId, { ...payment, amount: payAmount, date: s.saleDate });
@@ -142,7 +162,9 @@ async function applyPayment(tx: Tx, ctx: Ctx, saleId: string, p: { accountId: st
   if (amount > num(s.balance) + 0.005) throw badRequest(`Le paiement (${amount}) dépasse le solde restant (${num(s.balance)}).`);
   const acc = await getAccount(tx, ctx.tenantId, p.accountId);
   if (acc.currency !== s.currency) throw badRequest(`La vente est en ${s.currency} : choisissez un compte en ${s.currency}.`);
+  const fx = num(s.fxRate);
   const pay = await recordPayment(tx, ctx, {
+    bookUsd: round2(toUsd(num(s.balance), fx) - toUsd(round2(num(s.balance) - amount), fx)),
     direction: "in", partyType: "customer", customerId: s.customerId, saleId, accountId: acc.id, amount, method: p.method, date: p.date,
     label: `Encaissement facture ${s.invoiceNumber ?? s.number}`,
   });
@@ -151,11 +173,28 @@ async function applyPayment(tx: Tx, ctx: Ctx, saleId: string, p: { accountId: st
   return pay.payment;
 }
 
+/** Devis accepté : il devient une commande, avec un nouveau numéro. Prix et quantités restent ceux du devis. */
+export async function acceptQuote(ctx: Ctx, saleId: string) {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const [s] = await tx.select().from(sales).where(and(eq(sales.id, saleId), eq(sales.tenantId, ctx.tenantId))).for("update");
+    if (!s || !ownsSale(ctx, s)) throw notFound("Devis introuvable");
+    if (s.status !== "quote") throw conflict("Seul un devis en attente peut être accepté.");
+    if (s.validUntil && s.validUntil < today()) throw conflict(`Ce devis a expiré le ${s.validUntil.split("-").reverse().join("/")} : établissez un nouveau devis aux prix du jour.`);
+    const number = await nextNumber(tx, ctx.tenantId, "sale", "VTE");
+    await tx.update(sales).set({ status: "order", number, saleDate: today(), fxRate: String(await fxFor(tx, ctx.tenantId, s.currency, today())) }).where(eq(sales.id, saleId));
+    await audit(tx, ctx, "accept", "quote", saleId, { quote: s.number, number });
+    return { id: saleId, number, status: "order" };
+  });
+}
+
 export const validateOrderSchema = z.object({ payment: paymentInput.optional(), idempotencyKey: z.string().optional() });
 export async function validateOrder(ctx: Ctx, saleId: string, i: z.infer<typeof validateOrderSchema>) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "sale.validate", i.idempotencyKey);
     if (idem.replay) return { replay: true };
+    // La facture porte la date et le taux du jour où le stock sort, pas ceux de la commande.
+    const [o] = await tx.select().from(sales).where(and(eq(sales.id, saleId), eq(sales.tenantId, ctx.tenantId))).for("update");
+    if (o?.status === "order" && ownsSale(ctx, o) && o.saleDate !== today()) await tx.update(sales).set({ saleDate: today(), fxRate: String(await fxFor(tx, ctx.tenantId, o.currency, today())) }).where(eq(sales.id, saleId));
     const f = await finalizeSale(tx, ctx, saleId, i.payment);
     await audit(tx, ctx, "validate", "sale", saleId, f);
     await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "sale.validate", i.idempotencyKey, saleId);
@@ -169,7 +208,7 @@ export async function paySale(ctx: Ctx, saleId: string, i: z.infer<typeof paySal
     const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "sale.pay", i.idempotencyKey);
     if (idem.replay) return { replay: true };
     const [s] = await tx.select().from(sales).where(and(eq(sales.id, saleId), eq(sales.tenantId, ctx.tenantId))).for("update");
-    if (!s) throw notFound("Vente introuvable");
+    if (!s || !ownsSale(ctx, s)) throw notFound("Vente introuvable");
     if (s.status !== "validated") throw conflict("Seule une vente validée peut être payée.");
     const p = await applyPayment(tx, ctx, saleId, i);
     await audit(tx, ctx, "pay", "sale", saleId, { amount: i.amount, ref: p.reference });
@@ -184,8 +223,9 @@ export async function payCustomer(ctx: Ctx, customerId: string, i: z.infer<typeo
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "customer.pay", i.idempotencyKey);
     if (idem.replay) return { replay: true };
+    if (ctx.role === "marketer" && !(await ownsCustomer(tx, ctx, customerId))) throw notFound("Client introuvable");
     const acc = await getAccount(tx, ctx.tenantId, i.accountId);
-    const open = await tx.select().from(sales).where(and(eq(sales.tenantId, ctx.tenantId), eq(sales.customerId, customerId), eq(sales.status, "validated"), eq(sales.currency, acc.currency), sql`${sales.balance} > 0`))
+    const open = await tx.select().from(sales).where(and(eq(sales.tenantId, ctx.tenantId), eq(sales.customerId, customerId), eq(sales.status, "validated"), eq(sales.currency, acc.currency), sql`${sales.balance} > 0`, ...(ctx.role === "marketer" ? [eq(sales.sellerId, ctx.userId)] : [])))
       .orderBy(asc(sales.saleDate), asc(sales.createdAt)).for("update");
     const due = round2(open.reduce((t, s) => t + num(s.balance), 0));
     if (i.amount > due + 0.005) throw badRequest(`Le règlement (${i.amount}) dépasse la dette du client en ${acc.currency} (${due}).`);
@@ -210,7 +250,7 @@ export async function cancelSale(ctx: Ctx, saleId: string, reason: string) {
     const [s] = await tx.select().from(sales).where(and(eq(sales.id, saleId), eq(sales.tenantId, ctx.tenantId))).for("update");
     if (!s) throw notFound("Vente introuvable");
     if (s.status === "cancelled") throw conflict("Vente déjà annulée.");
-    if (s.status === "order") {
+    if (s.status === "order" || s.status === "quote") {
       await tx.update(sales).set({ status: "cancelled", cancelReason: reason, cancelledAt: new Date(), balance: "0" }).where(eq(sales.id, saleId));
       await audit(tx, ctx, "cancel", "sale", saleId, { reason });
       return { ok: true };
@@ -288,19 +328,21 @@ export async function createReturn(ctx: Ctx, saleId: string, i: z.infer<typeof r
     }).returning();
     await tx.insert(saleReturnItems).values(retRows.map((r) => ({ tenantId: ctx.tenantId, returnId: ret.id, saleItemId: r.saleItemId, productId: r.productId, qty: String(r.qty), restocked: r.restocked, value: String(r.value) })));
     let paid = num(s.paid);
+    const fx = num(s.fxRate);
+    const balance = num(s.balance);
     if (refund > 0.005) {
       const acc = await getAccount(tx, ctx.tenantId, i.refundAccountId!);
       if (acc.currency !== s.currency) throw badRequest(`Remboursement en ${s.currency} requis : choisissez un compte en ${s.currency}.`);
-      await recordPayment(tx, ctx, { direction: "out", partyType: "customer", customerId: s.customerId, saleId, accountId: acc.id, amount: refund, date, label: `Remboursement ${number} (${s.invoiceNumber ?? s.number})` });
+      await recordPayment(tx, ctx, { bookUsd: round2(toUsd(round2(balance + refund), fx) - toUsd(balance, fx)), direction: "out", partyType: "customer", customerId: s.customerId, saleId, accountId: acc.id, amount: refund, date, label: `Remboursement ${number} (${s.invoiceNumber ?? s.number})` });
       paid = round2(paid - refund);
     }
     const returned = round2(num(s.returnedTotal) + returnValue);
     await tx.update(sales).set({ returnedTotal: String(returned), paid: String(paid), balance: String(round2(num(s.total) - returned - paid)) }).where(eq(sales.id, saleId));
-    const fx = num(s.fxRate);
-    await postEntry(tx, ctx, { journal: "VT", date, label: `Retour ${number} — ${s.invoiceNumber ?? s.number}`, sourceType: "sale_return", sourceId: ret.id, lines: [{ account: "702", debit: toUsd(returnValue, fx) }, { account: "411", credit: toUsd(returnValue, fx) }] });
+    const returnUsd = round2(toUsd(round2(balance + refund), fx) - toUsd(round2(balance + refund - returnValue), fx));
+    await postEntry(tx, ctx, { journal: "VT", date, label: `Retour ${number} — ${s.invoiceNumber ?? s.number}`, sourceType: "sale_return", sourceId: ret.id, lines: [{ account: "@sales", debit: returnUsd }, { account: "@customers", credit: returnUsd }] });
     if (restockCost > 0) {
       const credits = [...stockCostByAcct].map(([account, v]) => ({ account, debit: round2(v) }));
-      await postEntry(tx, ctx, { journal: "VT", date, label: `Remise en stock ${number}`, sourceType: "sale_return", sourceId: ret.id, lines: [...credits, { account: "736", credit: round2(credits.reduce((t, c) => t + c.debit, 0)) }] });
+      await postEntry(tx, ctx, { journal: "VT", date, label: `Remise en stock ${number}`, sourceType: "sale_return", sourceId: ret.id, lines: [...credits, { account: "@stock.variation", credit: round2(credits.reduce((t, c) => t + c.debit, 0)) }] });
     }
     await audit(tx, ctx, "return", "sale", saleId, { number, returnValue, refund });
     await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "sale.return", i.idempotencyKey, ret.id);
@@ -329,7 +371,7 @@ export async function listSales(ctx: Ctx, q: { status?: string; customerId?: str
 export async function getSale(ctx: Ctx, id: string) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [s] = await tx.select().from(sales).where(and(eq(sales.id, id), eq(sales.tenantId, ctx.tenantId)));
-    if (!s || (ctx.role === "marketer" && s.sellerId !== ctx.userId)) throw notFound("Vente introuvable");
+    if (!s || !ownsSale(ctx, s)) throw notFound("Vente introuvable");
     const items = await tx.execute(sql`
       select i.id, i.product_id, i.qty, i.unit_price, i.discount, i.line_total, i.unit_cost, i.returned_qty, p.name as product_name, p.unit, p.sku,
         coalesce((select json_agg(json_build_object('lotNumber', l.lot_number, 'qty', sl.qty, 'expiry', l.expiry_date)) from sale_item_lots sl join lots l on l.id = sl.lot_id where sl.sale_item_id = i.id), '[]') as lots

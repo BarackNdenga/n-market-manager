@@ -5,6 +5,7 @@ import { withTenant, type Tx } from "@/server/db/tx";
 import { products, purchaseOrderItems, purchaseOrders, purchaseReceiptItems, purchaseReceipts, supplierInvoices, supplierPriceHistory, suppliers, lots } from "@/db/schema";
 import { AppError, audit, badRequest, claimIdempotency, conflict, lockProducts, nextNumber, notFound, num, round2, round3, setIdempotencyResult, toUsd, today, type Ctx } from "@/server/lib/core";
 import { postEntry, stockAccount } from "./accounting";
+import { getConfig, requireApproval } from "./config";
 import { fxFor, getAccount, recordPayment } from "./finance";
 import { createLot, getMainLocation, recordMovement } from "./stock";
 import { allocateMoneyByWeights, allocateReceiptShare } from "@/lib/purchase-costing";
@@ -26,9 +27,12 @@ export async function createOrder(ctx: Ctx, i: z.infer<typeof orderSchema>) {
     const number = await nextNumber(tx, ctx.tenantId, "po", "BC");
     const itemTotal = i.items.reduce((t, x) => t + x.qty * x.unitPrice, 0);
     const total = round2(itemTotal + i.ancillaryCosts);
+    const orderDate = i.orderDate ?? today();
+    const fx = await fxFor(tx, ctx.tenantId, i.currency, orderDate);
+    requireApproval(ctx, toUsd(total, fx), (await getConfig(tx, ctx.tenantId)).approvalThresholds?.purchase, "Bon de commande");
     const [o] = await tx.insert(purchaseOrders).values({
-      tenantId: ctx.tenantId, number, supplierId: i.supplierId, orderDate: i.orderDate ?? today(), expectedDate: i.expectedDate ?? null, currency: i.currency,
-      fxRate: String(await fxFor(tx, ctx.tenantId, i.currency)), total: String(total), ancillaryCosts: String(i.ancillaryCosts), notes: i.notes ?? null, createdBy: ctx.userId,
+      tenantId: ctx.tenantId, number, supplierId: i.supplierId, orderDate, expectedDate: i.expectedDate ?? null, currency: i.currency,
+      fxRate: String(fx), total: String(total), ancillaryCosts: String(i.ancillaryCosts), notes: i.notes ?? null, createdBy: ctx.userId,
     }).returning();
     await tx.insert(purchaseOrderItems).values(i.items.map((x) => ({ tenantId: ctx.tenantId, orderId: o.id, productId: x.productId, qty: String(x.qty), unitPrice: String(x.unitPrice) })));
     await audit(tx, ctx, "create", "purchase_order", o.id, { number, itemTotal: round2(itemTotal), ancillaryCosts: i.ancillaryCosts, total });
@@ -76,7 +80,9 @@ async function payInvoiceTx(tx: Tx, ctx: Ctx, invoiceId: string, p: { accountId:
   if (amount > remaining + 0.005) throw badRequest(`Le paiement (${amount}) dépasse le solde restant dû (${remaining}).`);
   const acc = await getAccount(tx, ctx.tenantId, p.accountId);
   if (acc.currency !== inv.currency) throw badRequest(`La facture est en ${inv.currency} : choisissez un compte en ${inv.currency}.`);
+  const fx = num(inv.fxRate);
   const pay = await recordPayment(tx, ctx, {
+    bookUsd: round2(toUsd(remaining, fx) - toUsd(round2(remaining - amount), fx)),
     direction: "out", partyType: "supplier", supplierId: inv.supplierId, supplierInvoiceId: inv.id, accountId: acc.id, amount, method: p.method, date: p.date,
     label: `Paiement fournisseur — facture ${inv.number}`,
   });
@@ -169,10 +175,13 @@ export async function receiveOrder(ctx: Ctx, orderId: string, i: z.infer<typeof 
       tenantId: ctx.tenantId, number: invNumber, supplierId: o.supplierId, orderId, receiptId: rc.id, supplierRef: i.supplierInvoiceRef ?? i.deliveryRef ?? null,
       invoiceDate: date, dueDate: due.toISOString().slice(0, 10), currency: o.currency, fxRate: String(fx), total: String(invoiceTotal),
     }).returning();
-    const totalUsd = round2([...debitByAccount.values()].reduce((s, v) => s + v, 0));
+    // La dette vaut exactement la facture convertie ; l'écart d'arrondi (centimes) est porté par la première ligne de stock.
+    const bookUsd = toUsd(invoiceTotal, fx);
+    const [firstAccount, firstDebit] = [...debitByAccount][0];
+    debitByAccount.set(firstAccount, round2(firstDebit + bookUsd - [...debitByAccount.values()].reduce((s, v) => s + v, 0)));
     await postEntry(tx, ctx, {
       journal: "AC", date, label: `Réception ${number} — ${sup?.name ?? ""} (facture ${invNumber})`, sourceType: "purchase_receipt", sourceId: rc.id,
-      lines: [...[...debitByAccount].map(([account, debit]) => ({ account, debit })), { account: "401", credit: totalUsd }],
+      lines: [...[...debitByAccount].map(([account, debit]) => ({ account, debit })), { account: "@suppliers", credit: bookUsd }],
     });
     if (i.paidNow) await payInvoiceTx(tx, ctx, inv.id, i.paidNow);
     await audit(tx, ctx, "receive", "purchase_order", orderId, { receipt: number, ancillaryCosts: receiptAncillaryCosts, total: invoiceTotal });

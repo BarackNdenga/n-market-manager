@@ -2,19 +2,23 @@ import { z } from "zod";
 import { and, eq, sql } from "drizzle-orm";
 import { withTenant, type Tx } from "@/server/db/tx";
 import { accounts, locations, marketerDeliveries, marketerDeliveryItems, marketerSettlements, marketers, users } from "@/db/schema";
-import { audit, badRequest, claimIdempotency, nextNumber, notFound, num, round2, setIdempotencyResult, today, type Ctx } from "@/server/lib/core";
-import { postEntry, treasuryAccount } from "./accounting";
+import { audit, badRequest, claimIdempotency, conflict, nextNumber, notFound, num, round2, setIdempotencyResult, toUsd, today, type Ctx } from "@/server/lib/core";
+import { postEntry, reverseSourceEntries, treasuryAccount } from "./accounting";
+import { getConfig } from "./config";
+import { fxFor, getAccount, recordFinTx, reverseFinTx } from "./finance";
 import { getMainLocation, moveBetween } from "./stock";
 
 export const marketerSchema = z.object({
   userId: z.string().uuid(),
-  commissionType: z.enum(["percentage", "fixed_unit", "base_price_gap"]).default("percentage"),
-  commissionValue: z.number().min(0).default(0),
+  // Sans valeur, les réglages par défaut de l'entreprise s'appliquent (Paramètres → Marketeurs).
+  commissionType: z.enum(["percentage", "fixed_unit", "base_price_gap"]).optional(),
+  commissionValue: z.number().min(0).optional(),
   basePrice: z.number().min(0).default(0),
-  stockLimit: z.number().min(0).default(0),
+  stockLimit: z.number().min(0).optional(),
 });
+export const marketerPatchSchema = z.object({ commissionType: z.enum(["percentage", "fixed_unit", "base_price_gap"]).optional(), commissionValue: z.number().min(0).optional(), basePrice: z.number().min(0).optional(), stockLimit: z.number().min(0).optional(), active: z.boolean().optional() });
 export const deliverySchema = z.object({ marketerId: z.string().uuid(), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), notes: z.string().optional(), idempotencyKey: z.string().optional(), items: z.array(z.object({ productId: z.string().uuid(), qty: z.number().positive() })).min(1) });
-export const settlementSchema = z.object({ marketerId: z.string().uuid(), accountId: z.string().uuid(), amount: z.number().positive(), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), notes: z.string().optional() });
+export const settlementSchema = z.object({ marketerId: z.string().uuid(), accountId: z.string().uuid(), amount: z.number().positive(), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), notes: z.string().optional(), idempotencyKey: z.string().optional() });
 
 async function getMarketer(tx: Tx, ctx: Ctx, id: string) {
   const [m] = await tx.select().from(marketers).where(and(eq(marketers.id, id), eq(marketers.tenantId, ctx.tenantId), eq(marketers.workspaceId, ctx.workspaceId)));
@@ -35,21 +39,41 @@ export async function getMarketerLocation(tx: Tx, ctx: Ctx, marketerId: string) 
   return loc;
 }
 
-export async function listMarketers(ctx: Ctx): Promise<Record<string, unknown>[]> {
-  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
-    const r = await tx.execute(sql`
-      select m.id, m.user_id, m.name, m.commission_type, m.commission_value, m.base_price, m.stock_limit, m.active,
-        coalesce((select sum(sm.qty * sm.unit_cost) from stock_movements sm join locations l on l.id = sm.location_id where l.marketer_id = m.id), 0) as stock_value,
-        coalesce((select sum(s.total / s.fx_rate) from sales s where s.seller_id = m.user_id and s.status = 'validated'), 0) as revenue_usd,
-        coalesce((select sum(s.paid / s.fx_rate) from sales s where s.seller_id = m.user_id and s.status = 'validated'), 0) as collected_usd,
-        case when m.commission_type = 'percentage' then coalesce((select sum(s.paid / s.fx_rate) from sales s where s.seller_id = m.user_id and s.status = 'validated'), 0) * m.commission_value / 100
-          when m.commission_type = 'fixed_unit' then coalesce((select sum((si.qty - si.returned_qty) * m.commission_value) from sales s join sale_items si on si.sale_id = s.id where s.seller_id = m.user_id and s.status = 'validated'), 0)
-          else coalesce((select sum((si.qty - si.returned_qty) * greatest(si.unit_price - m.base_price, 0) / s.fx_rate) from sales s join sale_items si on si.sale_id = s.id where s.seller_id = m.user_id and s.status = 'validated'), 0) end as commission_due,
-        coalesce((select sum(case when a.currency = 'USD' then ms.amount else ms.amount / nullif(t.fx_rate, 0) end) from marketer_settlements ms join accounts a on a.id = ms.account_id cross join tenants t where ms.marketer_id = m.id and t.id = m.tenant_id), 0) as settled
-      from marketers m where m.tenant_id = ${ctx.tenantId} and m.workspace_id = ${ctx.workspaceId}
-        and (${ctx.role === "marketer" ? ctx.userId : null}::uuid is null or m.user_id = ${ctx.role === "marketer" ? ctx.userId : null}) order by m.name`);
-    return (r.rows as Record<string, unknown>[]).map((x) => ({ ...x, stock_value: round2(num(x.stock_value as string)), revenue_usd: round2(num(x.revenue_usd as string)), collected_usd: round2(num(x.collected_usd as string)), commission_due: round2(num(x.commission_due as string)), settled: round2(num(x.settled as string)) }));
-  });
+/**
+ * Commission acquise = règle figée sur chaque vente, au prorata du montant réellement encaissé.
+ * Prix net unitaire = prix après remises de ligne et remise globale, converti en USD.
+ */
+async function marketerRows(tx: Tx, ctx: Ctx, marketerId?: string) {
+  const onlyUser = ctx.role === "marketer" ? ctx.userId : null;
+  const r = await tx.execute(sql`
+    with sale_base as (
+      select s.*, s.paid / s.fx_rate as paid_usd, coalesce(s.commission_type, m.commission_type) as c_type, coalesce(s.commission_value, m.commission_value) as c_value,
+        coalesce(s.commission_base_price, m.base_price) as c_base, m.id as marketer_id,
+        least(1, s.paid / nullif(s.total - s.returned_total, 0)) as collected_ratio
+      from sales s join marketers m on m.user_id = s.seller_id and m.tenant_id = s.tenant_id
+      where s.tenant_id = ${ctx.tenantId} and s.status = 'validated'),
+    earned as (
+      select b.marketer_id, sum(b.total / b.fx_rate) as revenue, sum(b.paid_usd) as collected,
+        sum(case b.c_type when 'percentage' then b.paid_usd * b.c_value / 100
+          when 'fixed_unit' then coalesce(b.collected_ratio, 0) * (select sum((si.qty - si.returned_qty) * b.c_value) from sale_items si where si.sale_id = b.id)
+          else coalesce(b.collected_ratio, 0) * (select sum((si.qty - si.returned_qty) * greatest(si.line_total / si.qty * b.total / nullif(b.subtotal, 0) / b.fx_rate - b.c_base, 0)) from sale_items si where si.sale_id = b.id) end) as commission
+      from sale_base b group by b.marketer_id)
+    select m.id, m.user_id, m.name, m.commission_type, m.commission_value, m.base_price, m.stock_limit, m.active,
+      coalesce((select sum(sm.qty * sm.unit_cost) from stock_movements sm join locations l on l.id = sm.location_id where l.marketer_id = m.id), 0) as stock_value,
+      coalesce(e.revenue, 0) as revenue_usd, coalesce(e.collected, 0) as collected_usd, coalesce(e.commission, 0) as commission_due,
+      -- net des versements annulés : la contre-passation porte la même source
+      coalesce((select -sum(f.amount / f.fx_rate) from marketer_settlements ms join fin_transactions f on f.source_type = 'marketer_settlement' and f.source_id = ms.id::text where ms.marketer_id = m.id), 0) as settled
+    from marketers m left join earned e on e.marketer_id = m.id
+    where m.tenant_id = ${ctx.tenantId} and m.workspace_id = ${ctx.workspaceId}
+      and (${onlyUser}::uuid is null or m.user_id = ${onlyUser}) and (${marketerId ?? null}::uuid is null or m.id = ${marketerId ?? null}) order by m.name`);
+  const money = (x: Record<string, unknown>, k: string) => round2(num(x[k] as string));
+  return (r.rows as Record<string, unknown>[]).map((x) => ({
+    ...x, stock_value: money(x, "stock_value"), revenue_usd: money(x, "revenue_usd"), collected_usd: money(x, "collected_usd"), commission_due: money(x, "commission_due"), settled: money(x, "settled"),
+    commission_remaining: round2(money(x, "commission_due") - money(x, "settled")),
+  }) as Record<string, unknown> & { commission_due: number; settled: number; commission_remaining: number });
+}
+export async function listMarketers(ctx: Ctx) {
+  return withTenant(ctx.tenantId, ctx.workspaceId, (tx) => marketerRows(tx, ctx));
 }
 
 export async function createMarketer(ctx: Ctx, i: z.infer<typeof marketerSchema>) {
@@ -58,9 +82,27 @@ export async function createMarketer(ctx: Ctx, i: z.infer<typeof marketerSchema>
     if (!u) throw notFound("Utilisateur marketeur introuvable.");
     const existing = await tx.select({ id: marketers.id }).from(marketers).where(and(eq(marketers.tenantId, ctx.tenantId), eq(marketers.workspaceId, ctx.workspaceId), eq(marketers.userId, i.userId)));
     if (existing.length) throw badRequest("Cet utilisateur est déjà configuré comme marketeur.");
-    const [m] = await tx.insert(marketers).values({ tenantId: ctx.tenantId, workspaceId: ctx.workspaceId, userId: u.id, name: u.name, commissionType: i.commissionType, commissionValue: String(i.commissionValue), basePrice: String(i.basePrice), stockLimit: String(i.stockLimit) }).returning();
+    const defaults = (await getConfig(tx, ctx.tenantId)).marketer;
+    const [m] = await tx.insert(marketers).values({
+      tenantId: ctx.tenantId, workspaceId: ctx.workspaceId, userId: u.id, name: u.name, commissionType: i.commissionType ?? defaults?.commissionType ?? "percentage",
+      commissionValue: String(i.commissionValue ?? defaults?.commissionValue ?? 0), basePrice: String(i.basePrice), stockLimit: String(i.stockLimit ?? defaults?.stockLimit ?? 0),
+    }).returning();
     await tx.insert(locations).values({ tenantId: ctx.tenantId, workspaceId: ctx.workspaceId, name: `Stock marketeur — ${u.name}`, type: "marketer", marketerId: m.id });
     await audit(tx, ctx, "create", "marketer", m.id, i);
+    return m;
+  });
+}
+
+/** La nouvelle règle vaut pour les ventes à venir : les ventes passées gardent la leur. */
+export async function updateMarketer(ctx: Ctx, id: string, i: z.infer<typeof marketerPatchSchema>) {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const { active, commissionType, ...amounts } = i;
+    const patch: Partial<typeof marketers.$inferInsert> = { ...(active !== undefined ? { active } : {}), ...(commissionType ? { commissionType } : {}) };
+    for (const [k, v] of Object.entries(amounts)) if (v !== undefined) patch[k as keyof typeof amounts] = String(v);
+    if (!Object.keys(patch).length) throw badRequest("Aucune modification.");
+    const [m] = await tx.update(marketers).set(patch).where(and(eq(marketers.id, id), eq(marketers.tenantId, ctx.tenantId))).returning();
+    if (!m) throw notFound("Marketeur introuvable.");
+    await audit(tx, ctx, "update", "marketer", id, i);
     return m;
   });
 }
@@ -93,11 +135,42 @@ export async function listPaymentAccounts(ctx: Ctx) {
 }
 export async function settle(ctx: Ctx, i: z.infer<typeof settlementSchema>) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
-    const m = await getMarketer(tx, ctx, i.marketerId); const account = await tx.select().from(accounts).where(and(eq(accounts.id, i.accountId), eq(accounts.tenantId, ctx.tenantId))).then((x) => x[0]);
-    if (!account) throw notFound("Compte de trésorerie introuvable.");
-    const [s] = await tx.insert(marketerSettlements).values({ tenantId: ctx.tenantId, workspaceId: ctx.workspaceId, marketerId: m.id, accountId: account.id, amount: String(round2(i.amount)), settlementDate: i.date ?? today(), notes: i.notes ?? null, createdBy: ctx.userId }).returning();
-    const f = await import("./finance").then((x) => x.recordFinTx(tx, ctx, { accountId: account.id, date: i.date ?? today(), kind: "marketer_commission", amount: -i.amount, description: `Commission marketeur ${m.name}`, sourceType: "marketer_settlement", sourceId: s.id }));
-    await postEntry(tx, ctx, { journal: "TR", date: i.date ?? today(), label: `Commission marketeur ${m.name}`, sourceType: "marketer_settlement", sourceId: s.id, lines: [{ account: "647", debit: f.usd }, { account: treasuryAccount(account.type), credit: f.usd }] });
-    await audit(tx, ctx, "create", "marketer_settlement", s.id, { marketerId: m.id, amount: i.amount }); return s;
+    const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "marketer.settle", i.idempotencyKey);
+    if (idem.replay) return (await tx.select().from(marketerSettlements).where(eq(marketerSettlements.id, idem.resultId ?? "")))[0];
+    // Verrou sur le marketeur : deux versements simultanés ne peuvent pas payer deux fois la même commission.
+    await tx.execute(sql`select id from marketers where id = ${i.marketerId} for update`);
+    const m = await getMarketer(tx, ctx, i.marketerId);
+    const account = await getAccount(tx, ctx.tenantId, i.accountId);
+    const date = i.date ?? today();
+    const usd = toUsd(i.amount, await fxFor(tx, ctx.tenantId, account.currency, date));
+    const remaining = (await marketerRows(tx, ctx, m.id))[0].commission_remaining;
+    if (usd > remaining + 0.005) throw badRequest(`Le versement (${usd.toFixed(2)} $) dépasse la commission restant due à ${m.name} (${Math.max(0, remaining).toFixed(2)} $, calculée sur les ventes encaissées).`);
+    const [s] = await tx.insert(marketerSettlements).values({ tenantId: ctx.tenantId, workspaceId: ctx.workspaceId, marketerId: m.id, accountId: account.id, amount: String(round2(i.amount)), settlementDate: date, notes: i.notes ?? null, createdBy: ctx.userId }).returning();
+    const f = await recordFinTx(tx, ctx, { accountId: account.id, date, kind: "marketer_commission", amount: -i.amount, description: `Commission marketeur ${m.name}`, sourceType: "marketer_settlement", sourceId: s.id });
+    await postEntry(tx, ctx, { journal: "TR", date, label: `Commission marketeur ${m.name}`, sourceType: "marketer_settlement", sourceId: s.id, lines: [{ account: "@commission", debit: f.usd }, { account: treasuryAccount(account.type), credit: f.usd }] });
+    await audit(tx, ctx, "create", "marketer_settlement", s.id, { marketerId: m.id, amount: i.amount });
+    await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "marketer.settle", i.idempotencyKey, s.id);
+    return s;
   });
+}
+export async function cancelSettlement(ctx: Ctx, id: string, reason: string) {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const [s] = await tx.select().from(marketerSettlements).where(and(eq(marketerSettlements.id, id), eq(marketerSettlements.tenantId, ctx.tenantId))).for("update");
+    if (!s) throw notFound("Versement introuvable.");
+    // Le versement est immuable : l'annulation est la contre-passation de sa sortie de trésorerie.
+    const reversed = await tx.execute(sql`select 1 from fin_transactions where source_type = 'marketer_settlement' and source_id = ${id} and reverses_id is not null`);
+    if (reversed.rows.length) throw conflict("Ce versement est déjà annulé.");
+    await reverseFinTx(tx, ctx, "marketer_settlement", id);
+    await reverseSourceEntries(tx, ctx, "marketer_settlement", id, "Annulation versement de commission");
+    await audit(tx, ctx, "cancel", "marketer_settlement", id, { reason });
+    return { ok: true };
+  });
+}
+export async function listSettlements(ctx: Ctx) {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => (await tx.execute(sql`
+    select ms.id, ms.settlement_date, ms.amount, ms.notes,
+      case when exists (select 1 from fin_transactions f where f.source_type = 'marketer_settlement' and f.source_id = ms.id::text and f.reverses_id is not null) then 'cancelled' else 'validated' end as status, a.currency, a.name as account_name, m.name as marketer_name
+    from marketer_settlements ms join accounts a on a.id = ms.account_id join marketers m on m.id = ms.marketer_id
+    where ms.tenant_id = ${ctx.tenantId} and (${ctx.role === "marketer" ? ctx.userId : null}::uuid is null or m.user_id = ${ctx.role === "marketer" ? ctx.userId : null})
+    order by ms.settlement_date desc, ms.created_at desc limit 200`)).rows);
 }

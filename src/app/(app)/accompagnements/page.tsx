@@ -73,7 +73,7 @@ export default function TrainingPage() {
         </div>}
       </Modal>
       <FormModal open={modal === "pay"} onClose={() => setModal(null)} title="Paiement d'accompagnement" submitLabel="Encaisser" fields={[{ name: "accountId", label: "Compte encaissé", type: "select", required: true, options: (accounts.data ?? []).filter((a) => a.currency === sel?.currency).map((a) => ({ value: a.id, label: a.name })) }, { name: "amount", label: `Montant (${sel?.currency ?? ""})`, type: "number", required: true }, { name: "method", label: "Mode", type: "select", options: Object.entries(PAYMENT_METHODS).filter(([k]) => k !== "credit").map(([value, label]) => ({ value, label })) }]}
-        onSubmit={async (v) => { await api(`/beneficiaries/${sel!.id}/payments`, { body: v }); toast("Paiement enregistré"); det.reload(); bens.reload(); }} />
+        onSubmit={async (v, idempotencyKey) => { await api(`/beneficiaries/${sel!.id}/payments`, { body: { ...v, idempotencyKey } }); toast("Paiement enregistré"); det.reload(); bens.reload(); }} />
       <FormModal open={modal === "note"} onClose={() => setModal(null)} title="Résultat / recommandation" fields={[{ name: "type", label: "Type", type: "select", required: true, options: [{ value: "result", label: "Résultat" }, { value: "recommendation", label: "Recommandation" }, { value: "note", label: "Note" }] }, { name: "content", label: "Contenu", type: "textarea", required: true }]}
         onSubmit={async (v) => { await api(`/beneficiaries/${detail}/notes`, { body: v }); toast("Note ajoutée"); det.reload(); }} />
     </div>

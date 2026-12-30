@@ -4,7 +4,7 @@
  *  - Chiffre d'affaires = Σ (total − retours) des ventes validées, converti en USD (taux du document)
  *  - Coût des ventes (CMV) = Σ coût des lots vendus − coût des retours remis en stock
  *  - Marge brute = CA − CMV ; Marge sur coût variable = CA − coûts variables des lots vendus
- *  - Charges d'exploitation = dépenses validées non imputées à la production + pertes de stock
+ *  - Charges d'exploitation = dépenses validées non imputées à la production + pertes de stock + commissions, impôts et amortissements
  *  - Résultat net = marge brute − charges d'exploitation
  */
 import { sql } from "drizzle-orm";
@@ -12,6 +12,7 @@ import { withTenant, type Tx } from "@/server/db/tx";
 import { notifications, tenants } from "@/db/schema";
 import { eq, and, desc, inArray } from "drizzle-orm";
 import { num, round2, today, type Ctx } from "@/server/lib/core";
+import { FX_LABEL } from "./accounting";
 import { marginBreakdown } from "@/lib/cost-engine";
 import { EXPENSE_CATEGORIES } from "@/lib/format";
 import { listAccounts } from "./finance";
@@ -41,14 +42,29 @@ export async function periodResult(tx: Tx, tenantId: string, from: string, to: s
   const loss = await tx.execute(sql`
     select coalesce(-sum(qty * unit_cost), 0) as v from stock_movements
     where tenant_id = ${tenantId} and type in ('loss', 'adjustment', 'inventory') and movement_date between ${from}::date and ${to}::date`);
-  const revenue = round2(n((rev.rows[0] as Row).revenue));
+  const other = (await tx.execute(sql`
+    select
+      (select coalesce(sum(amount / fx_rate), 0) from payments where tenant_id = ${tenantId} and party_type = 'beneficiary' and status = 'validated' and payment_date between ${from}::date and ${to}::date) as training,
+      (select coalesce(sum(amount / fx_rate), 0) from fin_transactions where tenant_id = ${tenantId} and kind = 'income' and tx_date between ${from}::date and ${to}::date) as income,
+      (select coalesce(-sum(amount / fx_rate), 0) from fin_transactions where tenant_id = ${tenantId} and source_type = 'marketer_settlement' and tx_date between ${from}::date and ${to}::date) as commissions,
+      (select coalesce(sum(l.debit - l.credit), 0) from journal_lines l join journal_entries e on e.id = l.entry_id where l.tenant_id = ${tenantId} and e.source_type = 'tax_payment' and l.account_code like '6%' and e.entry_date between ${from}::date and ${to}::date) as taxes,
+      (select coalesce(sum(l.debit - l.credit), 0) from journal_lines l join journal_entries e on e.id = l.entry_id where l.tenant_id = ${tenantId} and e.source_type = 'asset_depreciation' and l.account_code like '6%' and e.entry_date between ${from}::date and ${to}::date) as depreciation,
+      (select coalesce(sum(l.credit - l.debit), 0) from journal_lines l join journal_entries e on e.id = l.entry_id where l.tenant_id = ${tenantId} and l.label = ${FX_LABEL} and e.entry_date between ${from}::date and ${to}::date) as fx`)).rows[0] as Row;
+  const salesRevenue = round2(n((rev.rows[0] as Row).revenue));
+  const trainingRevenue = round2(n(other.training)), otherIncome = round2(n(other.income)), commissions = round2(n(other.commissions)), taxes = round2(n(other.taxes)), fxResult = round2(n(other.fx)), depreciation = round2(n(other.depreciation));
+  const revenue = salesRevenue;
   const cogs = round2(n((rev.rows[0] as Row).cost) - n((ret.rows[0] as Row).ret_cost));
   const variableCosts = round2(n((varc.rows[0] as Row).variable_cost));
   const stockLosses = round2(n((loss.rows[0] as Row).v));
-  const opex = round2(n((exp.rows[0] as Row).opex) + stockLosses);
+  const opex = round2(n((exp.rows[0] as Row).opex) + stockLosses + commissions + taxes + depreciation);
+  const base = marginBreakdown({ revenue, cogs, variableCosts, operatingExpenses: opex });
+  // Le résultat net ajoute aux ventes les formations, les autres recettes et les écarts de change.
+  const netResult = round2(base.netResult + trainingRevenue + otherIncome + fxResult);
+  const totalIncome = round2(salesRevenue + trainingRevenue + otherIncome);
   return {
     salesCount: Number((rev.rows[0] as Row).cnt), revenue, cogs, variableCosts, expensesTotal: round2(n((exp.rows[0] as Row).total)), operatingExpenses: opex, stockLosses,
-    ...marginBreakdown({ revenue, cogs, variableCosts, operatingExpenses: opex }),
+    trainingRevenue, otherIncome, commissions, taxes, fxResult, depreciation,
+    ...base, totalIncome, netResult, netResultPct: totalIncome > 0 ? round2((netResult / totalIncome) * 100) : 0,
   };
 }
 

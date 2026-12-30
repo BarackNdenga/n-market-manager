@@ -1,7 +1,10 @@
 name: Publish Docker image
 
+# L'image n'est publiée que si tous les contrôles de la CI ont réussi sur main.
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
 
 permissions:
@@ -10,10 +13,13 @@ permissions:
 
 jobs:
   publish:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
     runs-on: ubuntu-latest
     steps:
       - name: Récupérer le code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
 
       - name: Se connecter à GHCR
         uses: docker/login-action@v3
@@ -32,4 +38,4 @@ jobs:
           push: true
           tags: |
             ghcr.io/barackndenga/n-market-manager:latest
-            ghcr.io/barackndenga/n-market-manager:${{ github.sha }}
+            ghcr.io/barackndenga/n-market-manager:${{ github.event.workflow_run.head_sha }}

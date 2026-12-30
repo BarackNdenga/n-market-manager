@@ -148,7 +148,8 @@ export type FieldDef = {
 /** Formulaire générique (React Hook Form) en modale. onSubmit reçoit des valeurs typées (nombres convertis, vides → undefined). */
 type FormModalProps = {
   open: boolean; onClose: () => void; title: string; fields: FieldDef[]; initial?: Record<string, unknown>;
-  onSubmit: (values: Record<string, unknown>) => Promise<unknown>; submitLabel?: string; wide?: boolean;
+  /** `key` reste identique tant que le formulaire est ouvert : un renvoi après coupure n'enregistre pas deux fois. */
+  onSubmit: (values: Record<string, unknown>, key: string) => Promise<unknown>; submitLabel?: string; wide?: boolean;
 };
 export function FormModal(props: FormModalProps) {
   if (!props.open) return null;
@@ -158,6 +159,7 @@ export function FormModal(props: FormModalProps) {
 function FormModalContent({ open, onClose, title, fields, initial, onSubmit, submitLabel = "Enregistrer", wide }: FormModalProps) {
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<Record<string, unknown>>({ defaultValues: initial });
   const [err, setErr] = useState("");
+  const [key] = useState(() => crypto.randomUUID());
   const submit = handleSubmit(async (raw) => {
     setErr("");
     const v: Record<string, unknown> = {};
@@ -168,7 +170,7 @@ function FormModalContent({ open, onClose, title, fields, initial, onSubmit, sub
       else if (f.type === "select") v[f.name] = x === "" ? undefined : x;
       else v[f.name] = x === "" ? (f.required ? "" : undefined) : x;
     }
-    try { await onSubmit(v); onClose(); } catch (e) { setErr((e as Error).message); }
+    try { await onSubmit(v, key); onClose(); } catch (e) { setErr((e as Error).message); }
   });
   return (
     <Modal open={open} onClose={onClose} title={title} wide={wide}

@@ -3,18 +3,19 @@
  * des mouvements (stock_movements). Stratégie FEFO (péremption) ou FIFO selon le produit.
  */
 import { z } from "zod";
-import { and, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { randomBytes } from "crypto";
 import type { Tx } from "@/server/db/tx";
 import { withTenant } from "@/server/db/tx";
 import { inventories, inventoryItems, locations, lots, products, stockMovements } from "@/db/schema";
 import { audit, badRequest, claimIdempotency, lockProducts, nextNumber, notFound, num, round2, round3, setIdempotencyResult, today, type Ctx } from "@/server/lib/core";
 import { postEntry, stockAccount } from "./accounting";
+import { getConfig, requireApproval } from "./config";
 
 export const dstr = (v: unknown): string | null => (v == null ? null : v instanceof Date ? v.toISOString().slice(0, 10) : String(v).slice(0, 10));
 
 export async function getMainLocation(tx: Tx, tenantId: string) {
-  const [l] = await tx.select().from(locations).where(and(eq(locations.tenantId, tenantId), eq(locations.type, "warehouse"))).limit(1);
+  const [l] = await tx.select().from(locations).where(and(eq(locations.tenantId, tenantId), eq(locations.type, "warehouse"))).orderBy(desc(locations.isMain)).limit(1);
   if (!l) throw badRequest("Aucun entrepôt configuré.");
   return l;
 }
@@ -207,7 +208,8 @@ export async function expiringLots(ctx: Ctx, days: number) {
 
 // ───────────── API : opérations ─────────────
 export const adjustSchema = z.object({
-  type: z.enum(["adjustment", "loss"]),
+  /** opening = stock initial (contrepartie : report à nouveau, jamais un bénéfice). */
+  type: z.enum(["adjustment", "loss", "opening"]),
   productId: z.string().uuid(),
   lotId: z.string().uuid().optional(),
   locationId: z.string().uuid().optional(),
@@ -224,6 +226,7 @@ export async function adjustStock(ctx: Ctx, i: z.infer<typeof adjustSchema>) {
     await lockProducts(tx, ctx.tenantId, [i.productId]);
     const prod = await getProduct(tx, ctx.tenantId, i.productId);
     const loc = i.locationId ? { id: i.locationId } : await getMainLocation(tx, ctx.tenantId);
+    if (i.type === "opening" && i.qty < 0) throw badRequest("Un stock initial est une quantité positive.");
     const signed = i.type === "loss" ? -Math.abs(i.qty) : i.qty;
     const groupId = crypto.randomUUID();
     let value = 0;
@@ -232,7 +235,7 @@ export async function adjustStock(ctx: Ctx, i: z.infer<typeof adjustSchema>) {
       let lotId = i.lotId;
       if (!lotId) lotId = (await createLot(tx, ctx, { productId: prod.id, kind: "adjustment", qty: signed, unitCost, expiryDate: i.expiryDate ?? null, notes: i.reason })).id;
       const [lot] = await tx.select().from(lots).where(eq(lots.id, lotId));
-      await recordMovement(tx, ctx, { productId: prod.id, lotId, locationId: loc.id, qty: signed, type: "adjustment", unitCost: num(lot.unitCost), sourceType: "adjustment", sourceId: groupId, groupId, reason: i.reason });
+      await recordMovement(tx, ctx, { productId: prod.id, lotId, locationId: loc.id, qty: signed, type: i.type, unitCost: num(lot.unitCost), sourceType: i.type, sourceId: groupId, groupId, reason: i.reason });
       value = signed * num(lot.unitCost);
     } else {
       const allocs = i.lotId
@@ -244,11 +247,15 @@ export async function adjustStock(ctx: Ctx, i: z.infer<typeof adjustSchema>) {
       }
     }
     value = round2(value);
+    if (i.type !== "opening") {
+      const limits = (await getConfig(tx, ctx.tenantId)).approvalThresholds;
+      requireApproval(ctx, Math.abs(value), i.type === "loss" ? limits?.loss : limits?.adjustment, i.type === "loss" ? "Perte de stock" : "Ajustement de stock");
+    }
     // Écriture comptable : perte (débit 659 / crédit stock) ou gain d'ajustement (débit stock / crédit 659)
     await postEntry(tx, ctx, {
-      journal: "OD", date: today(), label: `${i.type === "loss" ? "Perte" : "Ajustement"} de stock — ${prod.name} : ${i.reason}`, sourceType: "stock_adjustment", sourceId: groupId,
-      lines: value < 0 ? [{ account: "659", debit: -value }, { account: stockAccount(prod.kind), credit: -value }]
-        : [{ account: stockAccount(prod.kind), debit: value }, { account: "659", credit: value }],
+      journal: "OD", date: today(), label: `${i.type === "loss" ? "Perte de" : i.type === "opening" ? "Entrée du" : "Ajustement de"} stock${i.type === "opening" ? " initial" : ""} — ${prod.name} : ${i.reason}`, sourceType: "stock_adjustment", sourceId: groupId,
+      lines: value < 0 ? [{ account: "@stock.loss", debit: -value }, { account: stockAccount(prod.kind), credit: -value }]
+        : [{ account: stockAccount(prod.kind), debit: value }, { account: i.type === "opening" ? "@opening" : "@stock.loss", credit: value }],
     });
     await audit(tx, ctx, i.type, "stock", prod.id, { qty: signed, reason: i.reason });
     await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "stock.adjust", i.idempotencyKey, groupId);
@@ -312,10 +319,11 @@ export async function recordInventory(ctx: Ctx, i: z.infer<typeof inventorySchem
         netValue += v;
         await postEntry(tx, ctx, {
           journal: "OD", date, label: `Écart d'inventaire ${number} — ${prod.name}`, sourceType: "inventory", sourceId: inv.id,
-          lines: v < 0 ? [{ account: "659", debit: -v }, { account: stockAccount(prod.kind), credit: -v }] : [{ account: stockAccount(prod.kind), debit: v }, { account: "659", credit: v }],
+          lines: v < 0 ? [{ account: "@stock.loss", debit: -v }, { account: stockAccount(prod.kind), credit: -v }] : [{ account: stockAccount(prod.kind), debit: v }, { account: "@stock.loss", credit: v }],
         });
       }
     }
+    requireApproval(ctx, Math.abs(netValue), (await getConfig(tx, ctx.tenantId)).approvalThresholds?.adjustment, "Écart d'inventaire");
     await audit(tx, ctx, "create", "inventory", inv.id, { number, lines: i.lines.length });
     await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "stock.inventory", i.idempotencyKey, inv.id);
     return { id: inv.id, number, netValue: round2(netValue) };
@@ -335,6 +343,16 @@ export async function setLotQuality(ctx: Ctx, lotId: string, i: z.infer<typeof l
   });
 }
 
+export const warehouseSchema = z.object({ name: z.string().trim().min(2, "Nom requis").max(80) });
+export async function createWarehouse(ctx: Ctx, i: z.infer<typeof warehouseSchema>) {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const [same] = await tx.select({ id: locations.id }).from(locations).where(and(eq(locations.tenantId, ctx.tenantId), sql`lower(${locations.name}) = lower(${i.name})`));
+    if (same) throw badRequest("Un emplacement portant ce nom existe déjà.");
+    const [l] = await tx.insert(locations).values({ tenantId: ctx.tenantId, name: i.name, type: "warehouse" }).returning();
+    await audit(tx, ctx, "create", "warehouse", l.id, i);
+    return l;
+  });
+}
 export async function listLocations(ctx: Ctx) {
   return withTenant(ctx.tenantId, ctx.workspaceId, (tx) => tx.select().from(locations).where(eq(locations.tenantId, ctx.tenantId)));
 }

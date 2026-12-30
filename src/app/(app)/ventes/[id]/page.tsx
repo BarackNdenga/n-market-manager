@@ -60,10 +60,12 @@ export default function SaleDetail({ params }: { params: Promise<{ id: string }>
   return (
     <div>
       <Link href="/ventes" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-navy-900"><ArrowLeft className="h-4 w-4" />Ventes</Link>
-      <PageHeader title={s.invoiceNumber ?? s.number} subtitle={`${s.number} · ${fmtDate(s.saleDate)} · ${data.customer?.name ?? "Client comptoir"} · ${data.posName ?? "Entrepôt"}`}
+      <PageHeader title={s.invoiceNumber ?? s.number} subtitle={`${s.number}${s.quoteNumber && s.quoteNumber !== s.number ? ` (devis ${s.quoteNumber})` : ""}${s.status === "quote" && s.validUntil ? ` · valable jusqu'au ${fmtDate(s.validUntil)}` : ""} · ${fmtDate(s.saleDate)} · ${data.customer?.name ?? "Client comptoir"} · ${data.posName ?? "Entrepôt"}`}
         actions={<>
           <StatusBadge status={s.status} />
-          {s.status !== "order" && can("sales.view") && <a href={`/api/sales/${id}/invoice.pdf`} target="_blank" rel="noreferrer"><Button variant="secondary"><FileText className="h-4 w-4" />Facture PDF</Button></a>}
+          {can("sales.view") && <a href={`/api/sales/${id}/invoice.pdf`} target="_blank" rel="noreferrer"><Button variant="secondary"><FileText className="h-4 w-4" />{s.invoiceNumber ? "Facture PDF" : s.status === "quote" ? "Devis PDF" : "Commande PDF"}</Button></a>}
+          {s.status === "validated" && can("sales.view") && <a href={`/api/sales/${id}/delivery-note.pdf`} target="_blank" rel="noreferrer"><Button variant="secondary"><FileText className="h-4 w-4" />Bon de livraison</Button></a>}
+          {s.status === "quote" && can("sales.create") && <Button variant="success" onClick={async () => { try { await api(`/sales/${id}/accept`, { body: {} }); toast("Devis accepté : il est devenu une commande"); reload(); } catch (e) { toast((e as Error).message, "error"); } }}><CheckCircle2 className="h-4 w-4" />Devis accepté</Button>}
           {s.status === "order" && can("sales.create") && <Button variant="success" onClick={() => setModal("validate")}><CheckCircle2 className="h-4 w-4" />Valider la commande</Button>}
           {s.status === "validated" && Number(s.balance) > 0 && can("sales.create") && <Button onClick={() => setModal("pay")}><HandCoins className="h-4 w-4" />Encaisser</Button>}
           {s.status === "validated" && can("sales.cancel") && <Button variant="secondary" onClick={() => setModal("return")}><Undo2 className="h-4 w-4" />Retour</Button>}
@@ -84,14 +86,14 @@ export default function SaleDetail({ params }: { params: Promise<{ id: string }>
           { key: "payment_date", label: "Date", render: (p) => fmtDate(p.payment_date) }, { key: "reference", label: "Référence" },
           { key: "amount", label: "Montant", align: "right", render: (p) => `${p.direction === "out" ? "−" : ""}${fmtMoney(p.amount, p.currency)}` }, { key: "account_name", label: "Compte" },
           { key: "st", label: "", render: (p) => p.status === "cancelled" ? <StatusBadge status="cancelled" /> : <a href={`/api/payments/${p.id}/receipt.pdf`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-navy-700 hover:underline"><Receipt className="h-3.5 w-3.5" />Reçu</a> }]} /></div></Card>
-        <Card title="Retours et remboursements"><DataTable<R> rows={data.returns} empty="Aucun retour." columns={[{ key: "number", label: "N°" }, { key: "return_date", label: "Date", render: (r) => fmtDate(r.return_date) }, { key: "return_value", label: "Valeur", align: "right", render: (r) => fmtMoney(r.return_value, cur) }, { key: "refund_amount", label: "Remboursé", align: "right", render: (r) => fmtMoney(r.refund_amount, cur) }, { key: "reason", label: "Motif" }]} /></Card>
+        <Card title="Retours et remboursements"><DataTable<R> rows={data.returns} empty="Aucun retour." columns={[{ key: "number", label: "Avoir", render: (r) => <a className="text-navy-700 hover:underline" href={`/api/sale-returns/${r.id}/credit-note.pdf`} target="_blank" rel="noreferrer">{r.number}</a> }, { key: "return_date", label: "Date", render: (r) => fmtDate(r.return_date) }, { key: "return_value", label: "Valeur", align: "right", render: (r) => fmtMoney(r.return_value, cur) }, { key: "refund_amount", label: "Remboursé", align: "right", render: (r) => fmtMoney(r.refund_amount, cur) }, { key: "reason", label: "Motif" }]} /></Card>
       </div>
       {s.notes && <Card title="Notes" className="mt-4"><Dl items={[["Notes", s.notes], ["Vendeur", s.sellerName]]} /></Card>}
       <FormModal open={modal === "pay"} onClose={() => setModal(null)} title="Encaisser un paiement" fields={payFields} initial={{ amount: Number(s.balance) }} submitLabel="Encaisser"
         onSubmit={async (v) => { await api(`/sales/${id}/payments`, { body: { ...v, idempotencyKey: key } }); toast("Paiement enregistré"); reload(); }} />
       <FormModal open={modal === "validate"} onClose={() => setModal(null)} title="Valider la commande" fields={[...payFields.map((f) => ({ ...f, required: false })), ]} initial={{ amount: Number(s.total) }} submitLabel="Valider"
         onSubmit={async (v) => { await api(`/sales/${id}/validate`, { body: { payment: v.accountId && Number(v.amount) > 0 ? v : undefined, idempotencyKey: key } }); toast("Commande validée : stock sorti, facture créée"); reload(); }} />
-      <ConfirmDialog open={modal === "cancel"} onClose={() => setModal(null)} title="Annuler la vente" danger reasonLabel="Motif justifié de l'annulation" confirmLabel="Annuler la vente"
+      <ConfirmDialog open={modal === "cancel"} onClose={() => setModal(null)} title={s.status === "quote" ? "Annuler le devis" : "Annuler la vente"} danger reasonLabel="Motif justifié de l'annulation" confirmLabel="Annuler la vente"
         message="Le stock est restitué et les paiements sont contre-passés. L'opération reste tracée dans l'historique."
         onConfirm={async (reason) => { await api(`/sales/${id}/cancel`, { body: { reason } }); toast("Vente annulée"); reload(); }} />
       <ReturnModal d={data} accounts={accounts.data ?? []} open={modal === "return"} onClose={() => setModal(null)} done={reload} />

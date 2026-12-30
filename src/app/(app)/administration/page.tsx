@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Copy, Link2, Pencil, Share2 } from "lucide-react";
 import { api, useApi, useCan, useToast, useUser } from "@/lib/client";
 import { Badge, Button, Card, DataTable, ErrorBox, Field, FormModal, PageHeader, Spinner, Tabs, inputCls } from "@/components/ui";
+import { ConfigDiagnostic, GuidedSettings } from "@/components/GuidedSettings";
 import { fmtDateTime } from "@/lib/format";
 import { ROLES } from "@/lib/permissions";
 
@@ -32,9 +33,9 @@ function RolesTab() {
 
 export default function AdminPage() {
   const can = useCan(); const toast = useToast(); const me = useUser();
-  const tabs = [...(can("users.manage") ? [{ id: "users", label: "Utilisateurs" }] : []), ...(can("roles.manage") ? [{ id: "roles", label: "Rôles et permissions" }] : []), ...(can("settings.manage") ? [{ id: "settings", label: "Paramètres de l'entreprise" }] : []), ...(can("audit.view") ? [{ id: "audit", label: "Journal d'audit" }] : [])];
+  const tabs = [...(can("users.manage") ? [{ id: "users", label: "Utilisateurs" }] : []), ...(can("roles.manage") ? [{ id: "roles", label: "Rôles et permissions" }] : []), ...(can("settings.manage") ? [{ id: "settings", label: "Paramètres guidés" }, { id: "diagnostic", label: "Diagnostic" }] : []), ...(can("audit.view") ? [{ id: "audit", label: "Journal d'audit" }] : [])];
   const [tab, setTab] = useState(tabs[0]?.id ?? "users");
-  const users = useApi<R[]>(tab === "users" ? "/admin/users" : null); const settings = useApi<R>(tab === "settings" ? "/admin/settings" : null); const audit = useApi<R[]>(tab === "audit" ? "/admin/audit" : null);
+  const users = useApi<R[]>(tab === "users" ? "/admin/users" : null); const audit = useApi<R[]>(tab === "audit" ? "/admin/audit" : null);
   const [modal, setModal] = useState<R | null>(null); const [pw, setPw] = useState<R | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false); const [invite, setInvite] = useState<{ link: string; email: string; role: string; expiresAt: string } | null>(null); const [copied, setCopied] = useState(false);
   return (
@@ -47,7 +48,8 @@ export default function AdminPage() {
         { key: "a", label: "", align: "right", render: (u) => <div className="flex justify-end gap-1"><Button size="sm" variant="ghost" onClick={() => setModal(u)} aria-label="Modifier"><Pencil className="h-4 w-4" /></Button><Button size="sm" variant="ghost" onClick={() => setPw(u)}>Mot de passe</Button>
           {u.id !== me.id && <Button size="sm" variant="ghost" onClick={async () => { try { await api(`/admin/users/${u.id}`, { method: "PATCH", body: { active: !u.active } }); toast("Statut modifié"); users.reload(); } catch (e) { toast((e as Error).message, "error"); } }}>{u.active ? "Désactiver" : "Réactiver"}</Button>}</div> }]} />}
       {tab === "roles" && <RolesTab />}
-      {tab === "settings" && (settings.data ? <SettingsForm s={settings.data} done={settings.reload} /> : <Spinner />)}
+      {tab === "settings" && <GuidedSettings />}
+      {tab === "diagnostic" && <ConfigDiagnostic onOpenSettings={() => setTab("settings")} />}
       {tab === "audit" && <DataTable<R> loading={audit.loading} rows={audit.data} searchKeys={["userName", "action", "entity"]} columns={[{ key: "createdAt", label: "Date", render: (a) => fmtDateTime(a.createdAt) }, { key: "userName", label: "Utilisateur" }, { key: "action", label: "Action" }, { key: "entity", label: "Objet" }, { key: "details", label: "Détails", hideOnMobile: true, render: (a) => <span className="text-xs text-slate-500">{a.details ? JSON.stringify(a.details).slice(0, 90) : ""}</span> }]} />}
       <FormModal open={!!modal} onClose={() => setModal(null)} title="Modifier l'utilisateur" initial={modal ?? {}}
         fields={[{ name: "name", label: "Nom complet", required: true }, { name: "role", label: "Rôle", type: "select", required: true, options: roleOpts }]}
@@ -68,19 +70,5 @@ export default function AdminPage() {
       </Card></div>}
       <FormModal open={!!pw} onClose={() => setPw(null)} title={`Réinitialiser le mot de passe — ${pw?.name ?? ""}`} fields={[{ name: "password", label: "Nouveau mot de passe", type: "password", required: true, help: "10 caractères minimum, lettres et chiffres" }]} onSubmit={async (v) => { await api(`/admin/users/${pw!.id}`, { method: "PATCH", body: v }); toast("Mot de passe modifié"); }} />
     </div>
-  );
-}
-
-function SettingsForm({ s, done }: { s: R; done: () => void }) {
-  const toast = useToast();
-  const [open, setOpen] = useState(false);
-  const init = { name: s.name, legalName: s.legalName, address: s.address, phone: s.phone, email: s.email, rccm: s.taxInfo?.rccm, idnat: s.taxInfo?.idnat, nif: s.taxInfo?.nif, fxRate: Number(s.fxRate), profitTarget: Number(s.profitTarget), expiryAlertDays: s.expiryAlertDays, operationalConfig: JSON.stringify(s.operationalConfig ?? {}, null, 2) };
-  return (
-    <Card title="Entreprise" actions={<Button onClick={() => setOpen(true)}>Modifier</Button>}>
-      <dl className="grid gap-2 text-sm sm:grid-cols-2">{[["Nom commercial", s.name], ["Raison sociale", s.legalName], ["Adresse", s.address], ["Téléphone", s.phone], ["E-mail", s.email], ["RCCM", s.taxInfo?.rccm], ["ID NAT", s.taxInfo?.idnat], ["NIF", s.taxInfo?.nif], ["Taux de change (CDF / 1 USD)", Number(s.fxRate)], ["Objectif de bénéfice mensuel (USD)", Number(s.profitTarget)], ["Alerte de péremption (jours)", s.expiryAlertDays], ["Méthode de coût", s.operationalConfig?.costMethod === "weighted_average" ? "Coût moyen pondéré" : "Coût réel par lot"], ["Tolérance rapprochement (%)", s.operationalConfig?.threeWayMatchTolerancePct], ["Arrondi des prix", s.operationalConfig?.priceRounding], ["Emplacements initiaux", `${s.operationalConfig?.initialLocations?.warehouses ?? "—"} entrepôt(s), ${s.operationalConfig?.initialLocations?.pointsOfSale ?? "—"} point(s) de vente`], ["Devise de base", `${s.baseCurrency} · fuseau Africa/Kinshasa`]].map(([k, v]) => <div key={String(k)} className="flex justify-between border-b border-slate-100 py-1"><dt className="text-slate-500">{k}</dt><dd className="font-medium">{v ?? "—"}</dd></div>)}</dl>
-      <FormModal open={open} onClose={() => setOpen(false)} wide title="Paramètres de l'entreprise" initial={init} fields={[{ name: "name", label: "Nom commercial", required: true }, { name: "legalName", label: "Raison sociale" }, { name: "address", label: "Adresse" }, { name: "phone", label: "Téléphone" }, { name: "email", label: "E-mail" }, { name: "rccm", label: "RCCM" }, { name: "idnat", label: "ID NAT" }, { name: "nif", label: "NIF" },
-        { name: "fxRate", label: "Taux de change (CDF pour 1 USD)", type: "number", help: "Appliqué aux nouvelles opérations en CDF" }, { name: "profitTarget", label: "Objectif de bénéfice mensuel (USD)", type: "number" }, { name: "expiryAlertDays", label: "Alerte de péremption (jours avant)", type: "number" }, { name: "operationalConfig", label: "Décisions section 17 (JSON)", type: "textarea", help: "Validez d'abord les seuils, unités, taxes, comptes, lieux, commissions et arrondis. Aucun paramètre métier n'est inventé automatiquement." }]}
-        onSubmit={async (v) => { try { const operationalConfig = JSON.parse(String(v.operationalConfig)); await api("/admin/settings", { method: "PATCH", body: { name: v.name, legalName: v.legalName ?? null, address: v.address ?? null, phone: v.phone ?? null, email: v.email ?? null, taxInfo: { rccm: v.rccm, idnat: v.idnat, nif: v.nif }, fxRate: v.fxRate, profitTarget: v.profitTarget, expiryAlertDays: v.expiryAlertDays, operationalConfig } }); toast("Paramètres enregistrés"); done(); } catch (e) { toast(e instanceof SyntaxError ? "JSON des décisions section 17 invalide." : (e as Error).message, "error"); } }} />
-    </Card>
   );
 }

@@ -58,6 +58,7 @@ export default function ProductionPage() {
   const prods = useApi<R[]>("/productions"); const recipes = useApi<R[]>("/recipes?all=1"); const specs = useApi<R[]>("/quality-specs"); const team = useApi<R[]>("/team"); const products = useApi<R[]>("/products");
   const [newProd, setNewProd] = useState(false); const [recipe, setRecipe] = useState<R | "new" | null>(null); const [spec, setSpec] = useState(false);
   const manage = can("production.manage");
+  const [history, setHistory] = useState<R | null>(null); const versions = useApi<R[]>(history ? `/recipes/${history.id}/versions` : null);
   return (
     <div>
       <PageHeader title="Production" subtitle="Recettes, ordres de fabrication, lots et contrôle qualité" actions={<>
@@ -72,13 +73,18 @@ export default function ProductionPage() {
         { key: "unit_cost", label: "Coût unit.", align: "right", render: (r) => (Number(r.unit_cost) ? fmtMoney(r.unit_cost) : "—") }, { key: "status", label: "Statut", render: (r) => <StatusBadge status={r.status} /> }]} />}
       {tab === "recipes" && <DataTable<R> loading={recipes.loading} rows={recipes.data} searchKeys={["name", "product_name"]} onRowClick={manage ? (r) => setRecipe(r) : undefined} columns={[
         { key: "name", label: "Recette", render: (r) => <span className="font-medium text-navy-900">{r.name}</span> }, { key: "product_name", label: "Produit fabriqué" }, { key: "output_qty", label: "Quantité de base", align: "right", render: (r) => `${fmtNum(r.output_qty)} ${r.product_unit}` },
-        { key: "items", label: "Ingrédients", render: (r) => (r.items as R[]).map((i) => `${i.name} ${fmtNum(i.qty)}${i.unit}`).join(", ") }, { key: "active", label: "", render: (r) => <Badge tone={r.active ? "green" : "gray"}>{r.active ? "Active" : "Inactive"}</Badge> }]} />}
+        { key: "items", label: "Ingrédients", render: (r) => (r.items as R[]).map((i) => `${i.name} ${fmtNum(i.qty)}${i.unit}`).join(", ") }, { key: "active", label: "", render: (r) => <Badge tone={r.active ? "green" : "gray"}>{r.active ? "Active" : "Inactive"}</Badge> },
+        { key: "version", label: "Version", render: (r) => <Button size="sm" variant="ghost" onClick={(e) => { e.stopPropagation(); setHistory(r); }}>v{r.version}</Button> }]} />}
       {tab === "specs" && <>
         <p className="mb-3 text-sm text-slate-500">Les limites acceptables (pH, Brix, température…) doivent être définies et validées par un responsable qualité compétent. Elles servent de référence lors du contrôle qualité d&apos;un lot.</p>
         {can("quality.specs") && <div className="mb-3"><Button onClick={() => setSpec(true)}><Plus className="h-4 w-4" />Définir une limite</Button></div>}
         <DataTable<R> loading={specs.loading} rows={specs.data} columns={[{ key: "parameter", label: "Paramètre" }, { key: "product_name", label: "Produit", render: (r) => r.product_name ?? "Tous" }, { key: "min_value", label: "Min", align: "right" }, { key: "max_value", label: "Max", align: "right" }, { key: "unit", label: "Unité" },
           { key: "validated_by", label: "Validé par" }, { key: "validated_at", label: "Le", render: (r) => fmtDate(r.validated_at) },
           { key: "a", label: "", render: (r) => can("quality.specs") && <Button size="sm" variant="ghost" onClick={async () => { await api(`/quality-specs/${r.id}/deactivate`, { body: {} }); specs.reload(); }}>Retirer</Button> }]} /></>}
+      <Modal open={!!history} onClose={() => setHistory(null)} wide title={`Versions de ${history?.name ?? ""}`}>
+        <p className="mb-3 text-sm text-slate-500">Chaque ordre de production garde la version en vigueur le jour de sa planification.</p>
+        <DataTable<R> loading={versions.loading} rows={versions.data} columns={[{ key: "version", label: "Version", render: (v) => `v${v.version}` }, { key: "createdAt", label: "Date", render: (v) => fmtDate(String(v.createdAt).slice(0, 10)) }, { key: "createdByName", label: "Par", render: (v) => v.createdByName ?? "—" },
+          { key: "snapshot", label: "Composition", render: (v) => `Pour ${fmtNum(v.snapshot.outputQty)} : ${(v.snapshot.items as R[]).map((i) => `${i.name} ${fmtNum(i.qty)} ${i.unit}`).join(", ")}` }]} /></Modal>
       <RecipeModal open={!!recipe} onClose={() => setRecipe(null)} recipe={recipe === "new" ? null : recipe} done={recipes.reload} />
       <FormModal open={newProd} onClose={() => setNewProd(false)} title="Planifier une production" submitLabel="Planifier"
         fields={[{ name: "recipeId", label: "Recette", type: "select", required: true, options: (recipes.data ?? []).filter((r) => r.active).map((r) => ({ value: r.id, label: r.name })) }, { name: "plannedQty", label: "Quantité prévue (produit fini)", type: "number", required: true },

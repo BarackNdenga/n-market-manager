@@ -66,14 +66,41 @@ Vérifiez la sortie et connectez-vous ensuite avec `COMPANY_ADMIN_EMAIL` et `COM
 
 ## 5. Sauvegardes, mises à jour et exploitation
 
-Planifiez des sauvegardes chiffrées et hors VPS de PostgreSQL, puis testez régulièrement la restauration. Un snapshot du VPS seul ne remplace pas une sauvegarde vérifiée. Exemple ponctuel (le fichier de sauvegarde doit ensuite être transféré vers un stockage privé hors VPS) :
+Planifiez des sauvegardes chiffrées et hors VPS de PostgreSQL, puis testez régulièrement la restauration. Un snapshot du VPS seul ne remplace pas une sauvegarde vérifiée. Depuis le dossier de `docker-compose.yml` :
 
 ```bash
-umask 077
-docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backup-$(date +%F).sql
+scripts/backup.sh                                   # crée backups/nmarket-AAAAMMJJ-HHMMSS.dump et vérifie qu'il est lisible
+scripts/restore.sh --essai backups/<fichier>.dump   # restaure dans une base temporaire et compare les nombres de lignes
 ```
 
-À chaque push sur `main`, GitHub Actions construit et publie l'image dans GHCR. Pour mettre à jour, sauvegardez d'abord la base, puis sur le VPS exécutez `git pull --ff-only`, `docker compose pull app`, puis `docker compose up -d`. Contrôlez les journaux et `/api/health`. Conservez un plan de restauration avant une migration importante. Ne publiez pas les sauvegardes, mots de passe, données clients ou fichiers `.env`.
+Le script garde les 14 dernières sauvegardes (`BACKUP_KEEP` pour changer). Copiez ensuite le fichier, chiffré, hors du VPS. Pour une sauvegarde chaque nuit, ajoutez avec `crontab -e` : `30 2 * * * cd /chemin/n-market-manager && scripts/backup.sh >> backups/journal.log 2>&1`.
+
+### Mettre à jour
+
+Un push sur `main` lance les contrôles ; l'image n'est publiée dans GHCR que s'ils réussissent. Le VPS ne se met pas à jour seul :
+
+```bash
+git pull --ff-only
+scripts/backup.sh && scripts/restore.sh --essai "$(ls -t backups/*.dump | head -1)"
+docker image tag ghcr.io/barackndenga/n-market-manager:latest n-market-manager:avant   # garde l'ancienne version
+docker compose pull app && docker compose up -d
+docker compose logs --tail=100 app
+```
+
+Vérifiez `/api/health`, connectez-vous, ouvrez le tableau de bord puis **Administration → Diagnostic**.
+
+### Revenir en arrière
+
+Les données saisies depuis la sauvegarde sont perdues. Le script demande de taper OUI avant de remplacer la base.
+
+```bash
+docker compose stop app
+scripts/restore.sh backups/<fichier>.dump
+docker image tag n-market-manager:avant ghcr.io/barackndenga/n-market-manager:latest
+docker compose up -d app
+```
+
+ Ne publiez pas les sauvegardes, mots de passe, données clients ou fichiers `.env`.
 
 ## Dépannage
 

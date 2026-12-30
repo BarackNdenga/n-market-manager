@@ -1,9 +1,9 @@
 /** Référentiels : produits, clients, fournisseurs, points de vente. */
 import { z } from "zod";
 import { and, asc, eq, sql } from "drizzle-orm";
-import { withTenant } from "@/server/db/tx";
+import { withTenant, type Tx } from "@/server/db/tx";
 import { customers, locations, pointsOfSale, products, suppliers } from "@/db/schema";
-import { audit, badRequest, nextNumber, notFound, num, type Ctx } from "@/server/lib/core";
+import { audit, badRequest, conflict, nextNumber, notFound, num, type Ctx } from "@/server/lib/core";
 
 const optStr = z.string().trim().nullish().transform((v) => (v ? v : null));
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -16,11 +16,13 @@ const productBase = z.object({
   purchasePrice: z.number().min(0).default(0), costPrice: z.number().min(0).default(0), salePrice: z.number().min(0).default(0),
   minStock: z.number().min(0).default(0), storageConditions: optStr,
   shelfLifeDays: z.number().int().positive().nullish(), shelfLifeValidatedBy: optStr, shelfLifeValidatedAt: dateStr.nullish(),
+  returnableSince: dateStr.nullish(),
   rotation: z.enum(["FEFO", "FIFO"]).default("FEFO"), targetMarginPct: z.number().min(0).lt(100).nullish(),
 });
 export const productSchema = productBase.superRefine((v, c) => {
   // Règle métier : jamais de durée de conservation sans validation par un responsable qualité
   if (v.shelfLifeDays && !v.shelfLifeValidatedBy) c.addIssue({ code: "custom", path: ["shelfLifeValidatedBy"], message: "Une durée de conservation exige le nom du responsable qualité qui l'a validée." });
+  if (v.returnableSince && v.kind !== "packaging") c.addIssue({ code: "custom", path: ["returnableSince"], message: "Seul un emballage peut être consigné." });
 });
 export const productPatchSchema = productBase.partial().extend({ active: z.boolean().optional() });
 
@@ -36,7 +38,7 @@ export async function listProducts(ctx: Ctx, q: { kind?: string; search?: string
       id: x.id, name: x.name, sku: x.sku, category: x.category, kind: x.kind, photoUrl: x.photo_url, description: x.description, unit: x.unit, packaging: x.packaging,
       purchasePrice: num(x.purchase_price as string), costPrice: num(x.cost_price as string), salePrice: num(x.sale_price as string), minStock: num(x.min_stock as string),
       storageConditions: x.storage_conditions, shelfLifeDays: x.shelf_life_days, shelfLifeValidatedBy: x.shelf_life_validated_by, shelfLifeValidatedAt: x.shelf_life_validated_at,
-      rotation: x.rotation, targetMarginPct: x.target_margin_pct == null ? null : num(x.target_margin_pct as string), active: x.active, stockQty: num(x.stock_qty as string),
+      returnableSince: x.returnable_since, rotation: x.rotation, targetMarginPct: x.target_margin_pct == null ? null : num(x.target_margin_pct as string), active: x.active, stockQty: num(x.stock_qty as string),
     }));
     if (ctx.role !== "marketer") return items;
     return items.map(({ id, name, sku, category, kind, photoUrl, description, unit, packaging, salePrice, active }) =>
@@ -62,6 +64,7 @@ export async function updateProduct(ctx: Ctx, id: string, i: z.infer<typeof prod
     const days = i.shelfLifeDays !== undefined ? i.shelfLifeDays : cur.shelfLifeDays;
     const by = i.shelfLifeValidatedBy !== undefined ? i.shelfLifeValidatedBy : cur.shelfLifeValidatedBy;
     if (days && !by) throw badRequest("Une durée de conservation exige le nom du responsable qualité qui l'a validée.");
+    if (i.returnableSince && (i.kind ?? cur.kind) !== "packaging") throw badRequest("Seul un emballage peut être consigné.");
     const patch = prodVals(i);
     if (typeof patch.sku === "string") patch.sku = patch.sku.toUpperCase();
     const [p] = await tx.update(products).set(patch).where(eq(products.id, id)).returning();
@@ -71,11 +74,30 @@ export async function updateProduct(ctx: Ctx, id: string, i: z.infer<typeof prod
 }
 
 // ───────────── Clients ─────────────
-export const customerSchema = z.object({
-  code: optStr, name: z.string().trim().min(2), type: z.enum(["individual", "company"]).default("individual"),
-  phone: optStr, email: optStr, address: optStr, creditLimit: z.number().min(0).default(0), notes: optStr,
+export const CUSTOMER_TYPES = ["individual", "company", "partner", "reseller", "other"] as const;
+const customerBase = z.object({
+  code: optStr, name: z.string().trim().min(2), type: z.enum(CUSTOMER_TYPES).default("individual"), typeLabel: optStr,
+  phone: optStr, whatsapp: optStr, email: optStr, address: optStr, creditLimit: z.number().min(0).default(0), notes: optStr,
 });
-export const customerPatchSchema = customerSchema.partial().extend({ active: z.boolean().optional() });
+const typeLabelRule = (v: { type?: string; typeLabel?: string | null }, c: z.RefinementCtx) => {
+  if (v.type === "other" && !v.typeLabel) c.addIssue({ code: "custom", path: ["typeLabel"], message: "Précisez le type de client." });
+};
+export const customerSchema = customerBase.extend({ allowDuplicate: z.boolean().default(false) }).superRefine(typeLabelRule);
+export const customerPatchSchema = customerBase.partial().extend({ active: z.boolean().optional() }).superRefine(typeLabelRule);
+
+/** Numéro comparable : chiffres seuls, sans indicatif 243 ni zéro initial. */
+const phoneKey = (v: string | null | undefined) => (v ?? "").replace(/\D/g, "").replace(/^(00)?243/, "").replace(/^0+/, "");
+async function findDuplicateCustomer(tx: Tx, tenantId: string, i: { name: string; phone?: string | null; whatsapp?: string | null }) {
+  const phones = [phoneKey(i.phone), phoneKey(i.whatsapp)].filter((p) => p.length >= 8);
+  const rows = await tx.select({ name: customers.name, code: customers.code, phone: customers.phone, whatsapp: customers.whatsapp }).from(customers).where(eq(customers.tenantId, tenantId));
+  return rows.find((c) => phones.includes(phoneKey(c.phone)) || phones.includes(phoneKey(c.whatsapp)) || (!phones.length && c.name.trim().toLowerCase() === i.name.trim().toLowerCase()));
+}
+/** Un marketeur n'accède qu'aux clients qu'il a créés ou à qui il a déjà vendu. */
+export async function ownsCustomer(tx: Tx, ctx: Ctx, customerId: string) {
+  const r = await tx.execute(sql`select 1 from customers c where c.id = ${customerId} and c.tenant_id = ${ctx.tenantId}
+    and (c.created_by = ${ctx.userId} or exists (select 1 from sales s where s.customer_id = c.id and s.seller_id = ${ctx.userId}))`);
+  return r.rows.length > 0;
+}
 export async function listCustomers(ctx: Ctx, q: { search?: string; all?: boolean }) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
@@ -83,18 +105,25 @@ export async function listCustomers(ctx: Ctx, q: { search?: string; all?: boolea
         coalesce((select sum((s.total - s.returned_total) / s.fx_rate) from sales s where s.customer_id = c.id and s.status = 'validated'), 0) as purchases_usd,
         (select count(*)::int from sales s where s.customer_id = c.id and s.status = 'validated') as sales_count
       from customers c where c.tenant_id = ${ctx.tenantId} and (${q.all ?? false} or c.active = true)
+        and (${ctx.role !== "marketer"} or c.created_by = ${ctx.userId} or exists (select 1 from sales s where s.customer_id = c.id and s.seller_id = ${ctx.userId}))
         and (${q.search ?? null}::text is null or c.name ilike ${"%" + (q.search ?? "") + "%"} or c.phone ilike ${"%" + (q.search ?? "") + "%"} or c.code ilike ${"%" + (q.search ?? "") + "%"})
       order by c.name`);
     return (r.rows as Record<string, unknown>[]).map((x) => ({
-      id: x.id, code: x.code, name: x.name, type: x.type, phone: x.phone, email: x.email, address: x.address, creditLimit: num(x.credit_limit as string), notes: x.notes, active: x.active,
+      id: x.id, code: x.code, name: x.name, type: x.type, typeLabel: x.type_label, phone: x.phone, whatsapp: x.whatsapp, email: x.email, address: x.address, creditLimit: num(x.credit_limit as string), notes: x.notes, active: x.active,
       balanceUsd: num(x.balance_usd as string), purchasesUsd: num(x.purchases_usd as string), salesCount: Number(x.sales_count),
     }));
   });
 }
 export async function createCustomer(ctx: Ctx, i: z.infer<typeof customerSchema>) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const { allowDuplicate, ...data } = i;
+    if (!allowDuplicate) {
+      const twin = await findDuplicateCustomer(tx, ctx.tenantId, i);
+      // Un marketeur apprend seulement que le numéro existe, pas à qui il appartient.
+      if (twin) throw conflict(`Doublon probable${ctx.role === "marketer" ? "" : ` : « ${twin.name} » (${twin.code ?? "sans code"})`} a le même nom ou le même numéro. Vérifiez, ou cochez « Créer quand même ».`);
+    }
     const code = i.code ?? (await nextNumber(tx, ctx.tenantId, "customer", "CLI"));
-    const [c] = await tx.insert(customers).values({ tenantId: ctx.tenantId, ...i, code, creditLimit: String(i.creditLimit) }).returning();
+    const [c] = await tx.insert(customers).values({ tenantId: ctx.tenantId, createdBy: ctx.userId, ...data, code, creditLimit: String(i.creditLimit) }).returning();
     await audit(tx, ctx, "create", "customer", c.id);
     return c;
   });

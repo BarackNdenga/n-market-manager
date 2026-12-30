@@ -31,8 +31,8 @@ export function fmtNum(v: number | string | null | undefined, max = 3): string {
   return new Intl.NumberFormat("fr-FR", { maximumFractionDigits: max }).format(Number(v ?? 0));
 }
 
-export function todayKinshasa(): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(new Date());
+export function todayKinshasa(at: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(at);
 }
 
 export function shiftIsoDate(value: string, days: number): string {
@@ -42,7 +42,7 @@ export function shiftIsoDate(value: string, days: number): string {
 }
 
 export const STATUS_LABELS: Record<string, string> = {
-  order: "Commande en attente", validated: "Validée", cancelled: "Annulée",
+  quote: "Devis", order: "Commande en attente", validated: "Validée", cancelled: "Annulée",
   planned: "Planifiée", in_progress: "En cours", completed: "Terminée", controlled: "Contrôlée", rejected: "Rejetée",
   ordered: "Commandé", partially_received: "Partiellement reçu", received: "Reçu",
   unpaid: "Impayée", partial: "Partielle", paid: "Payée",
@@ -52,10 +52,11 @@ export const STATUS_LABELS: Record<string, string> = {
 export const KIND_LABELS: Record<string, string> = {
   raw_material: "Matière première", packaging: "Emballage", semi_finished: "Produit semi-fini", finished: "Produit fini",
 };
+export const CUSTOMER_TYPE_LABELS: Record<string, string> = { individual: "Particulier", company: "Entreprise", partner: "Partenaire", reseller: "Revendeur", other: "Autre" };
 export const MOVEMENT_LABELS: Record<string, string> = {
   receipt: "Réception", production_in: "Entrée production", production_out: "Consommation production",
   sale: "Vente", sale_cancel: "Annulation vente", sale_return: "Retour client", transfer_in: "Transfert (entrée)",
-  transfer_out: "Transfert (sortie)", adjustment: "Ajustement", loss: "Perte", inventory: "Inventaire",
+  transfer_out: "Transfert (sortie)", adjustment: "Ajustement", opening: "Stock initial", loss: "Perte", inventory: "Inventaire", packaging_return: "Retour d'emballages",
   delivery_in: "Livraison PDV (entrée)", delivery_out: "Livraison PDV (sortie)",
 };
 export const EXPENSE_CATEGORIES: Record<string, string> = {

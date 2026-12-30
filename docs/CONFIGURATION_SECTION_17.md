@@ -1,6 +1,10 @@
 # Configuration préalable — section 17
 
-Cette configuration doit être validée par l’administrateur principal avant la mise en production. Elle est enregistrée dans `tenants.operational_config` depuis **Administration → Paramètres de l’entreprise**. Le formulaire accepte le JSON affiché dans l’écran ; une erreur de syntaxe ou une valeur invalide est refusée par l’API.
+> Les réglages se font maintenant dans **Administration → Paramètres guidés**, un par un, avec explication, aperçu et confirmation. L'écran ne propose que les paramètres qui agissent réellement.
+>
+> Restent enregistrés, mais sans effet pour l'instant : `costMethod`, `threeWayMatchTolerancePct`, `units`, `purchaseCategories`, `initialLocations`, `taxes`, `priceRounding`, `indirectCostAllocation`, `marginBasis`, `monthlyBudgetsEnabled`. Le diagnostic le signale si vous les aviez renseignés. La suite décrit le format enregistré dans `tenants.operational_config`.
+
+Cette configuration doit être validée par l’administrateur principal avant la mise en production. Elle est enregistrée dans `tenants.operational_config` ; une valeur invalide est refusée par l’API.
 
 Le dépôt ne choisit pas de valeur métier à la place de l’administrateur. Les valeurs par défaut techniques signifient seulement « non confirmé » pour les seuils, taxes, unités et catégories.
 

@@ -59,10 +59,14 @@ export default function DashboardPage() {
             <div className="flex items-baseline justify-between"><span className="text-2xl font-bold text-navy-900">{usd(o.monthResult)}</span><span className="text-sm text-slate-500">objectif {usd(o.monthlyTarget)}</span></div>
             <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-slate-100"><div className={`h-full rounded-full ${pct >= 100 ? "bg-emerald-500" : "bg-navy-700"}`} style={{ width: `${pct}%` }} /></div>
             <p className="mt-2 text-xs text-slate-500">{pct}% de l&apos;objectif atteint ce mois — CA du mois {usd(o.monthRevenue)}</p>
-          </>) : <p className="flex items-center gap-2 text-sm text-slate-500"><Target className="h-4 w-4" />Aucun objectif défini. Renseignez-le dans <Link href="/administration" className="text-navy-700 underline">Administration → Paramètres</Link>.</p>}
+          </>) : <p className="flex items-center gap-2 text-sm text-slate-500"><Target className="h-4 w-4" />Aucun objectif défini. Renseignez-le dans <Link href="/administration" className="text-navy-700 underline">Administration → Paramètres guidés</Link>.</p>}
           <dl className="mt-4 space-y-1 border-t border-slate-100 pt-3 text-sm">
             <div className="flex justify-between"><dt className="text-slate-500">Marge brute</dt><dd className="font-medium">{usd(data.margins.grossMargin)} ({data.margins.grossMarginPct}%)</dd></div>
             <div className="flex justify-between"><dt className="text-slate-500">Marge sur coût variable</dt><dd className="font-medium">{usd(data.margins.contributionMargin)} ({data.margins.contributionMarginPct}%)</dd></div>
+            {data.margins.trainingRevenue !== 0 && <div className="flex justify-between"><dt className="text-slate-500">Formations encaissées</dt><dd className="font-medium">{usd(data.margins.trainingRevenue)}</dd></div>}
+            {data.margins.otherIncome !== 0 && <div className="flex justify-between"><dt className="text-slate-500">Autres recettes</dt><dd className="font-medium">{usd(data.margins.otherIncome)}</dd></div>}
+            {data.margins.depreciation > 0 && <div className="flex justify-between"><dt className="text-slate-500">Amortissements</dt><dd className="font-medium">{usd(data.margins.depreciation)}</dd></div>}
+            {data.margins.fxResult !== 0 && <div className="flex justify-between"><dt className="text-slate-500">Écarts de change</dt><dd className="font-medium">{usd(data.margins.fxResult)}</dd></div>}
             <div className="flex justify-between"><dt className="text-slate-500">Résultat net</dt><dd className={`font-semibold ${data.margins.netResult >= 0 ? "text-emerald-600" : "text-red-600"}`}>{usd(data.margins.netResult)} ({data.margins.netResultPct}%)</dd></div>
           </dl>
         </Card>

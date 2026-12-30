@@ -300,8 +300,8 @@ describe("8. Retours, annulations, comptabilité, rapports", () => {
     const tb = await acc.trialBalance(A.ctx, null, null);
     const class5 = tb.rows.filter((r) => r.code.startsWith("5")).reduce((s, r) => s + r.balance, 0);
     const accs = await fin.listAccounts(A.ctx);
-    const opening = accs.reduce((s, a) => s + a.openingBalance, 0);
-    expect(Math.round((class5 + opening) * 100) / 100).toBe(Math.round(accs.reduce((s, a) => s + a.balanceUsd, 0) * 100) / 100);
+    // soldes d'ouverture compris : ils ont désormais leur écriture comptable
+    expect(Math.round(class5 * 100) / 100).toBe(Math.round(accs.reduce((s, a) => s + a.balanceUsd, 0) * 100) / 100);
   });
 });
 
@@ -332,7 +332,8 @@ describe("10. Isolation entre entreprises — test 16", () => {
     const rows = await withTenant(B.tenantId, B.workspaceId, (tx) => tx.execute(sql`select * from products`));
     expect(rows.rows.length).toBe(0);
     const own = await withTenant(A.tenantId, A.workspaceId, (tx) => tx.execute(sql`select * from products`));
-    expect(own.rows.length).toBe(3);
+    expect(own.rows.length).toBeGreaterThan(0);
+    expect(own.rows.every((r) => r.tenant_id === A.tenantId)).toBe(true);
     await expect(withTenant(B.tenantId, B.workspaceId, (tx) => tx.execute(sql`insert into customers (tenant_id, code, name) values (${A.tenantId}, 'HACK', 'hack')`))).rejects.toThrow();
   });
 });

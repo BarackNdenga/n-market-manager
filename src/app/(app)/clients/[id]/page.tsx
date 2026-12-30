@@ -4,7 +4,7 @@ import Link from "next/link";
 import { ArrowLeft, HandCoins } from "lucide-react";
 import { api, newKey, useApi, useCan, useToast } from "@/lib/client";
 import { Button, Card, DataTable, Dl, ErrorBox, FormModal, Kpi, PageHeader, Spinner, StatusBadge } from "@/components/ui";
-import { fmtDate, fmtMoney, PAYMENT_METHODS } from "@/lib/format";
+import { CUSTOMER_TYPE_LABELS, fmtDate, fmtMoney, PAYMENT_METHODS } from "@/lib/format";
 
 type D = { customer: Record<string, string>; sales: Record<string, string>[]; payments: Record<string, string>[]; balanceUsd: number };
 type Acc = { id: string; name: string; currency: string; type: string }[];
@@ -29,7 +29,7 @@ export default function CustomerDetail({ params }: { params: Promise<{ id: strin
         <Kpi label="Achats" value={String(data.sales.filter((s) => s.status === "validated").length)} />
         <Kpi label="Paiements" value={String(data.payments.filter((p) => p.status === "validated").length)} />
       </div>
-      <Card title="Coordonnées" className="mb-4"><Dl items={[["E-mail", c.email], ["Adresse", c.address], ["Type", c.type === "company" ? "Entreprise" : "Particulier"], ["Notes", c.notes]]} /></Card>
+      <Card title="Coordonnées" className="mb-4"><Dl items={[["E-mail", c.email], ["Adresse", c.address], ["WhatsApp", c.whatsapp], ["Type", c.type === "other" ? c.typeLabel : CUSTOMER_TYPE_LABELS[c.type]], ["Notes", c.notes]]} /></Card>
       <div className="grid gap-4 lg:grid-cols-2">
         <Card title="Historique des achats" pad={false}><div className="p-3"><DataTable rows={data.sales} onRowClick={(s) => (window.location.href = `/ventes/${s.id}`)} columns={[
           { key: "sale_date", label: "Date", render: (s) => fmtDate(s.sale_date) }, { key: "n", label: "Facture", render: (s) => s.invoice_number ?? s.number },

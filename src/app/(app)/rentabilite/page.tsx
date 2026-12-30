@@ -21,7 +21,7 @@ export default function CostingPage() {
         <Kpi label="Chiffre d'affaires net" value={fmtMoney(m.revenue)} /><Kpi label="Coût des ventes" value={fmtMoney(m.cogs)} />
         <Kpi label="Marge brute" value={fmtMoney(m.grossMargin)} tone={m.grossMargin >= 0 ? "good" : "bad"} hint={`${m.grossMarginPct}% du CA`} />
         <Kpi label="Marge sur coût variable" value={fmtMoney(m.contributionMargin)} tone={m.contributionMargin >= 0 ? "good" : "bad"} hint={`${m.contributionMarginPct}% du CA`} />
-        <Kpi label="Résultat net" value={fmtMoney(m.netResult)} tone={m.netResult >= 0 ? "good" : "bad"} hint={`Charges d'exploitation ${fmtMoney(m.operatingExpenses)}`} /></div>}
+        <Kpi label="Résultat net" value={fmtMoney(m.netResult)} tone={m.netResult >= 0 ? "good" : "bad"} hint={`Charges ${fmtMoney(m.operatingExpenses)} · formations ${fmtMoney(m.trainingRevenue)} · autres recettes ${fmtMoney(m.otherIncome)} · change ${fmtMoney(m.fxResult)}`} /></div>}
       <Card title="Rentabilité par produit (moyenne pondérée des productions validées)" className="mb-4" pad={false}><div className="p-3">
         <DataTable<R> loading={costing.loading} rows={costing.data} searchKeys={["name"]} columns={[
           { key: "name", label: "Produit", render: (r) => <span className="font-medium text-navy-900">{r.name}</span> }, { key: "batches", label: "Lots", align: "right", hideOnMobile: true },

@@ -115,7 +115,7 @@ describe("Invitations coadministrateur", () => {
     expect((await json(await call("GET", "/products", { cookie: adminCookie }))).some((p: { id: string }) => p.id === own.id)).toBe(false);
     expect((await call("PATCH", `/products/${own.id}`, { cookie: adminCookie, body: { name: "Modification inter-espace" } })).status).toBe(404);
   });
-  it("respecte le poste marketeur du jeton et refuse ventes, clients et finances par défaut", async () => {
+  it("limite le marketeur à ses propres ventes et clients, et lui refuse les finances", async () => {
     const email = `marketer-${uid()}@test.local`;
     const created = await call("POST", "/admin/admin-invitations", { cookie: adminCookie, body: { name: "Market", email, role: "marketer" } });
     expect(created.status).toBe(200);
@@ -125,9 +125,19 @@ describe("Invitations coadministrateur", () => {
     expect((await call("POST", "/auth/admin-invitations/accept", { body: { token: invitation.token, password: PASSWORD } })).status).toBe(200);
     const cookie = await login(email);
     expect((await call("GET", "/products", { cookie })).status).toBe(200);
-    expect((await call("GET", "/sales", { cookie })).status).toBe(403);
-    expect((await call("GET", "/customers", { cookie })).status).toBe(403);
-    expect((await call("GET", "/finance/accounts", { cookie })).status).toBe(403);
+    // L'entreprise a un client et une vente : le marketeur ne voit ni l'un ni l'autre.
+    const other = await json(await call("POST", "/customers", { cookie: adminCookie, body: { name: `Client maison ${uid()}` } }));
+    const mine = await json(await call("POST", "/customers", { cookie, body: { name: `Client du marketeur ${uid()}` } }));
+    const visible = await call("GET", "/customers", { cookie });
+    expect(visible.status).toBe(200);
+    const ids = (await json(visible)).map((c: { id: string }) => c.id);
+    expect(ids).toEqual([mine.id]); expect(ids).not.toContain(other.id);
+    const sales = await call("GET", "/sales", { cookie });
+    expect(sales.status).toBe(200); expect(await json(sales)).toEqual([]);
+    // Pour encaisser il choisit un compte, mais ne voit aucun solde ni aucune opération.
+    const accounts = await json(await call("GET", "/finance/accounts", { cookie }));
+    expect(accounts.every((a: object) => !("balance" in a) && !("openingBalance" in a) && !("balanceUsd" in a))).toBe(true);
+    for (const path of ["/finance/transactions", "/finance/expenses", "/accounting/chart", "/purchase-orders"]) expect((await call("GET", path, { cookie })).status, path).toBe(403);
   });
   it("rattache un compte historique en quarantaine seulement après acceptation d’une invitation", async () => {
     const { db } = await import("@/db");
@@ -143,7 +153,7 @@ describe("Invitations coadministrateur", () => {
     const me = await json(await call("GET", "/auth/me", { cookie }));
     expect(me.user.role).toBe("marketer");
     expect(me.user.workspaceId).toBe(A.workspaceId);
-    expect((await call("GET", "/sales", { cookie })).status).toBe(403);
+    expect((await call("GET", "/finance/transactions", { cookie })).status).toBe(403); // les droits de l'ancien poste « ventes » sont perdus
   });
   it("refuse la création directe d'un compte administrateur par l'ancienne route", async () => {
     const r = await call("POST", "/admin/users", { cookie: adminCookie, body: { name: "À inviter", email: `direct-${uid()}@test.local`, role: "company_admin", password: PASSWORD } });

@@ -18,6 +18,7 @@ const statusText: Record<string, string> = { draft: "Brouillon", declared: "Déc
 
 export default function FiscalitePage() {
   const { data, loading, error, reload } = useApi<Overview>("/tax/overview");
+  const accounts = useApi<{ id: string; name: string; currency: string }[]>("/finance/accounts");
   const { id: userId } = useUser();
   const can = useCan();
   const toast = useToast();
@@ -51,7 +52,7 @@ export default function FiscalitePage() {
       await api("/tax/rules", { body: { taxType: fd.get("taxType"), legalReference: fd.get("legalReference"), rate: String(fd.get("rate") ?? "") ? Number(fd.get("rate")) : null,
         threshold: String(fd.get("threshold") ?? "") ? Number(fd.get("threshold")) : null,
         publicationDate: fd.get("publicationDate") || null, effectiveFrom: fd.get("effectiveFrom"), effectiveTo: fd.get("effectiveTo") || null,
-        justification: fd.get("justification"), evidenceReference: fd.get("evidenceReference") || null } });
+        justification: fd.get("justification"), evidenceReference: fd.get("evidenceReference") || null, accountId: fd.get("accountId") || undefined } });
       form.reset(); toast("Nouvelle version ajoutée; les versions antérieures sont conservées."); reload();
     } catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
   }
@@ -70,7 +71,7 @@ export default function FiscalitePage() {
     e.preventDefault(); if (!action) return; setBusy(true); setErr(""); const fd = new FormData(e.currentTarget);
     try {
       if (action.type === "declare") await api(`/tax/obligations/${action.item.id}/declare`, { body: { amount: Number(fd.get("amount")), reference: fd.get("reference") || null, notes: fd.get("notes") || null } });
-      else await api(`/tax/obligations/${action.item.id}/payments`, { body: { amount: Number(fd.get("amount")), paymentDate: fd.get("paymentDate"), reference: fd.get("reference") || null, evidenceReference: fd.get("evidenceReference") || null } });
+      else await api(`/tax/obligations/${action.item.id}/payments`, { body: { amount: Number(fd.get("amount")), paymentDate: fd.get("paymentDate"), reference: fd.get("reference") || null, evidenceReference: fd.get("evidenceReference") || null, accountId: fd.get("accountId") || undefined } });
       setAction(null); toast(action.type === "declare" ? "Déclaration enregistrée dans le suivi interne." : "Paiement enregistré et historisé."); reload();
     } catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
   }
@@ -175,6 +176,6 @@ export default function FiscalitePage() {
       </ul>
     </Card>
 
-    {action && <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4"><form onSubmit={submitAction} className="w-full max-w-md space-y-3 rounded-xl bg-white p-5 shadow-xl"><div className="flex items-center gap-2 font-semibold"><ShieldCheck className="h-5 w-5 text-navy-800" />{action.type === "declare" ? "Enregistrer la déclaration" : "Enregistrer le paiement"}</div><p className="text-sm text-slate-600">{TAX_LABEL[action.item.tax_type]} · {fmtDate(action.item.period_from)} — {fmtDate(action.item.period_to)}. Action interne de suivi, sans transmission à la DGI.</p><Field label={action.type === "declare" ? `Montant déclaré (${action.item.currency})` : `Montant payé (${action.item.currency})`}><input required type="number" min="0.01" step="0.01" name="amount" className={inputCls} /></Field>{action.type === "pay" && <Field label="Date du paiement"><input required type="date" name="paymentDate" defaultValue={todayKinshasa()} className={inputCls} /></Field>}<Field label={action.type === "declare" ? "Référence de déclaration" : "Référence du paiement"}><input name="reference" className={inputCls} /></Field>{action.type === "declare" ? <Field label="Notes / motif"><input name="notes" className={inputCls} /></Field> : <Field label="Référence de la preuve de paiement"><input name="evidenceReference" className={inputCls} /></Field>}{err && <ErrorBox message={err} />}<div className="flex justify-end gap-2"><Button type="button" variant="secondary" onClick={() => setAction(null)}>Annuler</Button><Button loading={busy}>Enregistrer</Button></div></form></div>}
+    {action && <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4"><form onSubmit={submitAction} className="w-full max-w-md space-y-3 rounded-xl bg-white p-5 shadow-xl"><div className="flex items-center gap-2 font-semibold"><ShieldCheck className="h-5 w-5 text-navy-800" />{action.type === "declare" ? "Enregistrer la déclaration" : "Enregistrer le paiement"}</div><p className="text-sm text-slate-600">{TAX_LABEL[action.item.tax_type]} · {fmtDate(action.item.period_from)} — {fmtDate(action.item.period_to)}. Action interne de suivi, sans transmission à la DGI.</p><Field label={action.type === "declare" ? `Montant déclaré (${action.item.currency})` : `Montant payé (${action.item.currency})`}><input required type="number" min="0.01" step="0.01" name="amount" className={inputCls} /></Field>{action.type === "pay" && <Field label="Date du paiement"><input required type="date" name="paymentDate" defaultValue={todayKinshasa()} className={inputCls} /></Field>}<Field label={action.type === "declare" ? "Référence de déclaration" : "Référence du paiement"}><input name="reference" className={inputCls} /></Field>{action.type === "declare" ? <Field label="Notes / motif"><input name="notes" className={inputCls} /></Field> : <><Field label="Référence de la preuve de paiement"><input name="evidenceReference" className={inputCls} /></Field><Field label="Payé depuis" help="Le compte est débité et l'écriture comptable créée. Sans compte, le paiement reste une simple trace."><select name="accountId" className={inputCls}><option value="">Hors des comptes suivis</option>{(accounts.data ?? []).filter((a) => a.currency === action.item.currency).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></Field></>}{err && <ErrorBox message={err} />}<div className="flex justify-end gap-2"><Button type="button" variant="secondary" onClick={() => setAction(null)}>Annuler</Button><Button loading={busy}>Enregistrer</Button></div></form></div>}
   </div>;
 }

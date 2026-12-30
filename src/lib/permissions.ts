@@ -26,6 +26,8 @@ export const PERMISSIONS: Record<string, string> = {
   "sales.view": "Voir les ventes",
   "sales.create": "Créer des ventes et encaisser",
   "sales.cancel": "Annuler / retourner des ventes",
+  "sales.discount": "Accorder une remise au-dessus du maximum autorisé",
+  "approvals.manage": "Valider les opérations au-dessus des seuils",
   "purchases.view": "Voir les achats",
   "purchases.manage": "Gérer les achats et réceptions",
   "stock.view": "Voir les stocks",
@@ -64,7 +66,7 @@ const views = ALL_PERMISSIONS.filter((p) => p.endsWith(".view"));
 
 export const DEFAULT_ROLE_PERMISSIONS: Record<Exclude<Role, "super_admin">, string[]> = {
   company_admin: ALL_PERMISSIONS,
-  direction: [...views, "reports.export", "quality.control", "finance.close", "tax.view"],
+  direction: [...views, "reports.export", "quality.control", "finance.close", "tax.view", "sales.discount", "approvals.manage"],
   production_manager: [
     "dashboard.view", "products.view", "stock.view", "stock.manage", "production.view", "production.manage",
     "quality.control", "quality.specs", "costing.view", "traceability.view", "suppliers.view", "purchases.view",

@@ -4,9 +4,9 @@ import ExcelJS from "exceljs";
 import QRCode from "qrcode";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { payments, tenants, customers, taxProfiles } from "@/db/schema";
+import { payments, products, saleReturnItems, saleReturns, sales, tenants, customers, taxProfiles } from "@/db/schema";
 import { withTenant } from "@/server/db/tx";
-import { notFound, num, type Ctx } from "@/server/lib/core";
+import { badRequest, notFound, num, type Ctx } from "@/server/lib/core";
 import { fmtDate, fmtMoney, fmtNum, MOVEMENT_LABELS, KIND_LABELS, STATUS_LABELS } from "@/lib/format";
 import { getSale } from "./sales";
 import { lotTrace } from "./traceability";
@@ -72,6 +72,7 @@ function table(doc: PDFKit.PDFDocument, cols: Col[], rows: string[][], opts: { t
   rows.forEach((r) => drawRow(r));
   if (opts.totals) drawRow(opts.totals, true, "#eef2f7");
   doc.fillColor("#111827").font("Helvetica");
+  doc.x = 40; // sinon le texte suivant reste enfermé dans la dernière colonne
 }
 
 // ───────────── Rapports ─────────────
@@ -141,9 +142,10 @@ export async function invoicePdf(ctx: Ctx, saleId: string): Promise<Buffer> {
     idnat: taxProfile?.idnat ?? undefined,
     nif: taxProfile?.nifStatus === "registered" && taxProfile.nif ? taxProfile.nif : undefined,
   };
-  header(doc, { ...t, taxInfo: verifiedTaxInfo }, s.status === "order" ? `COMMANDE ${s.number}` : `FACTURE ${s.invoiceNumber}`, `Réf. vente ${s.number} - Date ${fmtDate(s.saleDate)} - Point de vente : ${d.posName ?? "Entrepôt / comptoir"} - Vendeur : ${s.sellerName ?? ""}`);
+  header(doc, { ...t, taxInfo: verifiedTaxInfo }, s.status === "quote" || (s.status === "cancelled" && !s.invoiceNumber && s.quoteNumber === s.number) ? `DEVIS ${s.number}` : !s.invoiceNumber ? `COMMANDE ${s.number}` : `FACTURE ${s.invoiceNumber}`, `Réf. vente ${s.number} - Date ${fmtDate(s.saleDate)} - Point de vente : ${d.posName ?? "Entrepôt / comptoir"} - Vendeur : ${s.sellerName ?? ""}`);
   doc.font("Helvetica-Bold").fontSize(8).fillColor("#9a3412").text("DOCUMENT COMMERCIAL INTERNE — NON NORMALISÉ DGI — TVA NON CALCULÉE PAR CE DOCUMENT").fillColor("#111827").font("Helvetica");
   doc.font("Helvetica-Bold").fontSize(9).text("Client : ", { continued: true }).font("Helvetica").text(clean(d.customer ? `${d.customer.name}${d.customer.phone ? " - " + d.customer.phone : ""}` : "Client comptoir"));
+  if (s.status === "quote" && s.validUntil) doc.font("Helvetica-Bold").text(`Valable jusqu'au ${fmtDate(s.validUntil)}`).font("Helvetica");
   if (s.status === "cancelled") doc.fillColor("#b91c1c").font("Helvetica-Bold").text(clean(`ANNULÉE : ${s.cancelReason ?? ""}`)).fillColor("#111827").font("Helvetica");
   doc.moveDown(0.5);
   table(doc, [{ label: "Désignation (lots)", w: 5 }, { label: "Qté", w: 1, align: "right" }, { label: "Prix unit.", w: 1.4, align: "right" }, { label: "Remise", w: 1.2, align: "right" }, { label: "Total", w: 1.5, align: "right" }],
@@ -155,7 +157,7 @@ export async function invoicePdf(ctx: Ctx, saleId: string): Promise<Buffer> {
   const kv = (k: string, v: string, bold = false) => { doc.font(bold ? "Helvetica-Bold" : "Helvetica").fontSize(9).text(clean(`${k} : ${v}`), { align: "right" }); };
   kv("Sous-total", money(s.subtotal, cur)); if (num(s.discountTotal) > 0) kv("Remises totales", money(s.discountTotal, cur));
   kv("TOTAL", money(s.total, cur), true); if (num(s.returnedTotal) > 0) kv("Retours", money(s.returnedTotal, cur));
-  kv("Montant payé", money(s.paid, cur)); kv("RESTE À PAYER", money(s.balance, cur), true);
+  if (s.invoiceNumber) { kv("Montant payé", money(s.paid, cur)); kv("RESTE À PAYER", money(s.balance, cur), true); }
   if (cur !== "USD") kv("Taux de change appliqué", `1 USD = ${fmtNum(s.fxRate, 2)} ${cur}`);
   if ((d.payments as unknown[]).length) {
     doc.moveDown().font("Helvetica-Bold").text("Paiements");
@@ -168,11 +170,51 @@ export async function invoicePdf(ctx: Ctx, saleId: string): Promise<Buffer> {
   return done;
 }
 
+const clientLine = (doc: PDFKit.PDFDocument, c: { name: string; phone: string | null; address: string | null } | null) =>
+  doc.font("Helvetica-Bold").fontSize(9).text("Client : ", { continued: true }).font("Helvetica").text(clean(c ? [c.name, c.phone, c.address].filter(Boolean).join(" - ") : "Client comptoir"));
+
+/** Bon de livraison : quantités et lots, sans prix, à signer à la remise. */
+export async function deliveryNotePdf(ctx: Ctx, saleId: string): Promise<Buffer> {
+  const d = await getSale(ctx, saleId); const s = d.sale;
+  if (s.status !== "validated") throw badRequest("Le bon de livraison exige une vente validée.");
+  const { doc, done } = newDoc();
+  header(doc, await tenantInfo(ctx.tenantId), `BON DE LIVRAISON - ${s.invoiceNumber}`, `Date ${fmtDate(s.saleDate)} - Départ : ${d.posName ?? "Entrepôt / comptoir"}`);
+  clientLine(doc, d.customer); doc.moveDown(0.5);
+  table(doc, [{ label: "Désignation", w: 4 }, { label: "Lot(s) et péremption", w: 4 }, { label: "Quantité", w: 1.5, align: "right" }], (d.items as Record<string, unknown>[]).map((it) => [
+    String(it.product_name), (it.lots as { lotNumber: string; expiry: string | null }[]).map((l) => `${l.lotNumber}${l.expiry ? ` (${fmtDate(l.expiry)})` : ""}`).join("\n"), `${fmtNum(it.qty as string)} ${it.unit}`]));
+  doc.moveDown(2).fontSize(9).text("Reçu en bon état le : ____ / ____ / ________"); doc.moveDown().text("Nom et signature du client : ______________________________"); doc.moveDown().text("Nom et signature du livreur : ______________________________");
+  footer(doc, "Bon de livraison"); doc.end();
+  return done;
+}
+
+/** Avoir : document du retour déjà enregistré ; il ne crée aucune opération. */
+export async function creditNotePdf(ctx: Ctx, returnId: string): Promise<Buffer> {
+  const r = await withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const [ret] = await tx.select().from(saleReturns).where(and(eq(saleReturns.id, returnId), eq(saleReturns.tenantId, ctx.tenantId)));
+    if (!ret) throw notFound("Avoir introuvable");
+    const items = await tx.select({ name: products.name, unit: products.unit, qty: saleReturnItems.qty, value: saleReturnItems.value }).from(saleReturnItems).innerJoin(products, eq(products.id, saleReturnItems.productId)).where(eq(saleReturnItems.returnId, returnId));
+    return { ret, items };
+  });
+  const d = await getSale(ctx, r.ret.saleId); const cur = d.sale.currency; // vérifie aussi le droit de voir cette vente
+  const { doc, done } = newDoc();
+  header(doc, await tenantInfo(ctx.tenantId), `AVOIR ${r.ret.number}`, `Date ${fmtDate(r.ret.returnDate)} - Facture d'origine ${d.sale.invoiceNumber}`);
+  clientLine(doc, d.customer); doc.text(clean(`Motif : ${r.ret.reason}`)).moveDown(0.5);
+  table(doc, [{ label: "Désignation", w: 5 }, { label: "Quantité", w: 1.5, align: "right" }, { label: "Valeur", w: 1.5, align: "right" }], r.items.map((i) => [i.name, `${fmtNum(i.qty)} ${i.unit}`, money(i.value, cur)]));
+  doc.moveDown(0.8);
+  for (const [k, v] of [["TOTAL DE L'AVOIR", r.ret.returnValue], ["Déduit de la dette", r.ret.appliedToBalance], ["Remboursé", r.ret.refundAmount]] as const) doc.text(clean(`${k} : ${money(v, cur)}`), { align: "right" });
+  footer(doc, "Avoir"); doc.end();
+  return done;
+}
+
 export async function receiptPdf(ctx: Ctx, paymentId: string): Promise<Buffer> {
   const t = await tenantInfo(ctx.tenantId);
   const row = await withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [p] = await tx.select().from(payments).where(and(eq(payments.id, paymentId), eq(payments.tenantId, ctx.tenantId)));
     if (!p) throw notFound("Paiement introuvable");
+    if (ctx.role === "marketer") {
+      const [own] = p.saleId ? await tx.select({ id: sales.id }).from(sales).where(and(eq(sales.id, p.saleId), eq(sales.sellerId, ctx.userId))) : [];
+      if (!own) throw notFound("Paiement introuvable");
+    }
     const [c] = p.customerId ? await tx.select().from(customers).where(eq(customers.id, p.customerId)) : [null];
     const r = await tx.execute((await import("drizzle-orm")).sql`select number, invoice_number, balance, currency from sales where id = ${p.saleId ?? "00000000-0000-0000-0000-000000000000"}`);
     return { p, c, sale: r.rows[0] as { number: string; invoice_number: string | null; balance: string; currency: string } | undefined };

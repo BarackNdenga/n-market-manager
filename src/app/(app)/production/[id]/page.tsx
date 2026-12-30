@@ -1,9 +1,9 @@
 "use client";
 import { use, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, ClipboardCheck, Factory, Play, QrCode } from "lucide-react";
+import { ArrowLeft, Ban, ClipboardCheck, Factory, Play, QrCode } from "lucide-react";
 import { api, newKey, useApi, useCan, useToast } from "@/lib/client";
-import { Badge, Button, Card, DataTable, Dl, ErrorBox, Field, FormModal, Kpi, Modal, PageHeader, Spinner, StatusBadge, inputCls } from "@/components/ui";
+import { Badge, Button, Card, ConfirmDialog, DataTable, Dl, ErrorBox, Field, FormModal, Kpi, Modal, PageHeader, Spinner, StatusBadge, inputCls } from "@/components/ui";
 import { fmtDate, fmtMoney, fmtNum } from "@/lib/format";
 
 type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -49,7 +49,9 @@ export default function ProductionDetail({ params }: { params: Promise<{ id: str
   const { id } = use(params);
   const { data, error, reload } = useApi<R>(`/productions/${id}`);
   const can = useCan(); const toast = useToast();
-  const [modal, setModal] = useState<"start" | "complete" | "control" | null>(null);
+  const [modal, setModal] = useState<"start" | "complete" | "control" | "cancel" | null>(null);
+  const open = ["planned", "in_progress"].includes(String((data?.production as R | undefined)?.status));
+  const needs = useApi<R>(open ? `/productions/${id}/needs` : null);
   const [key] = useState(newKey);
   if (error) return <ErrorBox message={error} />;
   if (!data) return <Spinner />;
@@ -60,10 +62,11 @@ export default function ProductionDetail({ params }: { params: Promise<{ id: str
   return (
     <div>
       <Link href="/production" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-navy-900"><ArrowLeft className="h-4 w-4" />Production</Link>
-      <PageHeader title={`${p.number} — ${data.product.name}`} subtitle={`Recette ${data.recipe.name} · prévue le ${fmtDate(p.plannedDate)} · responsable ${p.responsibleName}`} actions={<>
+      <PageHeader title={`${p.number} — ${data.product.name}`} subtitle={`Recette ${data.recipe.name} ${p.recipeVersion ? `(v${p.recipeVersion}) ` : ""}· prévue le ${fmtDate(p.plannedDate)} · responsable ${p.responsibleName}`} actions={<>
         <StatusBadge status={p.status} />
         {p.status === "planned" && can("production.manage") && <Button variant="secondary" onClick={() => setModal("start")}><Play className="h-4 w-4" />Démarrer</Button>}
         {["planned", "in_progress"].includes(p.status) && can("production.manage") && <Button onClick={() => setModal("complete")}><Factory className="h-4 w-4" />Valider la production</Button>}
+        {open && can("production.manage") && <Button variant="ghost" onClick={() => setModal("cancel")}><Ban className="h-4 w-4" />Annuler</Button>}
         {p.status === "completed" && can("quality.control") && <Button variant="success" onClick={() => setModal("control")}><ClipboardCheck className="h-4 w-4" />Contrôle qualité</Button>}
         {p.lotId && <Link href={`/tracabilite/${p.lotId}`}><Button variant="secondary"><QrCode className="h-4 w-4" />Traçabilité du lot</Button></Link>}</>} />
       {p.status === "rejected" && <div className="mb-4"><ErrorBox message={`Production rejetée — le lot ${p.lotNumber} n'est pas commercialisable. Motif : ${p.rejectionReason}`} /></div>}
@@ -73,6 +76,8 @@ export default function ProductionDetail({ params }: { params: Promise<{ id: str
         <Kpi label="Pertes · rendement" value={done ? `${fmtNum(p.lossQty)} · ${fmtNum(p.yieldPct, 1)}%` : "—"} /><Kpi label="Coût unitaire" value={done ? fmtMoney(p.unitCost) : "—"} tone="good" hint={done ? `Coût total ${fmtMoney(p.totalCost)}` : undefined} />
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
+        {open && needs.data && <Card title={needs.data.ready ? "Matières disponibles" : `Matières manquantes (environ ${fmtMoney(needs.data.missingValue)} à acheter)`} className="lg:col-span-2" pad={false}><div className="p-3"><DataTable<R> rows={needs.data.lines} columns={[{ key: "name", label: "Matière ou emballage" }, { key: "required", label: "Nécessaire", align: "right", render: (r) => `${fmtNum(r.required)} ${r.unit}` }, { key: "available", label: "Disponible", align: "right", render: (r) => `${fmtNum(r.available)} ${r.unit}` },
+          { key: "missing", label: "À acheter", align: "right", render: (r) => (r.missing > 0 ? <b className="text-red-600">{fmtNum(r.missing)} {r.unit}</b> : <span className="text-emerald-600">Suffisant</span>) }]} /></div></Card>}
         <Card title="Composition théorique de la recette"><DataTable<R> rows={data.recipeItems} columns={[{ key: "name", label: "Matière" }, { key: "qty", label: "Qté (base)", align: "right", render: (r) => `${fmtNum(r.qty)} ${r.unit}` }]} /></Card>
         <Card title="Décomposition du coût de revient (USD)">{done ? <><Dl items={costs.map(([k, v]) => [k, fmtMoney(v)])} /><div className="mt-2 flex justify-between border-t border-slate-200 pt-2 text-sm font-bold"><span>Coût total</span><span>{fmtMoney(p.totalCost)}</span></div></> : <p className="text-sm text-slate-500">Disponible après validation de la production.</p>}</Card>
         <Card title="Matières consommées (lots fournisseurs)" className="lg:col-span-2" pad={false}><div className="p-3"><DataTable<R> rows={data.consumptions} empty="Aucune consommation enregistrée avant validation." columns={[
@@ -97,6 +102,7 @@ export default function ProductionDetail({ params }: { params: Promise<{ id: str
             costs: { labor: c("labor"), electricity: c("electricity"), water: c("water"), transport: c("transport"), maintenance: c("maintenance"), indirect: c("indirect"), other: c("other") } } });
           toast(`Production validée — lot ${r.lotNumber}, coût unitaire ${fmtMoney(r.unitCost)}`); reload();
         }} />
+      <ConfirmDialog open={modal === "cancel"} onClose={() => setModal(null)} danger title={`Annuler la production ${p.number}`} confirmLabel="Annuler la production" reasonLabel="Motif de l'annulation" message="Aucune matière n'est encore sortie du stock : rien n'est à corriger. L'ordre reste visible avec son motif." onConfirm={async (reason) => { await api(`/productions/${id}/cancel`, { body: { reason } }); toast("Production annulée"); reload(); }} />
       <ControlModal d={data} open={modal === "control"} onClose={() => setModal(null)} done={reload} />
     </div>
   );

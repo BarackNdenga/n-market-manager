@@ -3,7 +3,7 @@ import { z } from "zod";
 import { and, eq, sql } from "drizzle-orm";
 import { withTenant } from "@/server/db/tx";
 import { attendances, beneficiaries, beneficiaryNotes, programs, trainingSessions } from "@/db/schema";
-import { audit, badRequest, nextNumber, notFound, num, round2, type Ctx } from "@/server/lib/core";
+import { audit, badRequest, claimIdempotency, nextNumber, notFound, num, round2, setIdempotencyResult, type Ctx } from "@/server/lib/core";
 import { getAccount, recordPayment } from "./finance";
 
 const optStr = z.string().trim().nullish().transform((v) => (v ? v : null));
@@ -93,10 +93,12 @@ export async function addNote(ctx: Ctx, id: string, i: z.infer<typeof noteSchema
     return n;
   });
 }
-export const benefPaySchema = z.object({ accountId: z.string().uuid(), amount: z.number().positive(), method: z.string().optional(), date: dateStr.optional() });
+export const benefPaySchema = z.object({ accountId: z.string().uuid(), amount: z.number().positive(), method: z.string().optional(), date: dateStr.optional(), idempotencyKey: z.string().optional() });
 export async function payBeneficiary(ctx: Ctx, id: string, i: z.infer<typeof benefPaySchema>) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
-    const [b] = await tx.select().from(beneficiaries).where(and(eq(beneficiaries.id, id), eq(beneficiaries.tenantId, ctx.tenantId)));
+    const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "beneficiary.pay", i.idempotencyKey);
+    if (idem.replay) return { replay: true, id: idem.resultId };
+    const [b] = await tx.select().from(beneficiaries).where(and(eq(beneficiaries.id, id), eq(beneficiaries.tenantId, ctx.tenantId))).for("update");
     if (!b) throw notFound("Bénéficiaire introuvable");
     const acc = await getAccount(tx, ctx.tenantId, i.accountId);
     if (acc.currency !== b.currency) throw badRequest(`Le dossier est en ${b.currency} : choisissez un compte en ${b.currency}.`);
@@ -105,6 +107,7 @@ export async function payBeneficiary(ctx: Ctx, id: string, i: z.infer<typeof ben
     if (num(b.agreedFee) > 0 && i.amount > remaining + 0.005) throw badRequest(`Le paiement dépasse le solde dû (${remaining} ${b.currency}).`);
     const p = await recordPayment(tx, ctx, { direction: "in", partyType: "beneficiary", beneficiaryId: id, accountId: acc.id, amount: i.amount, method: i.method, date: i.date, label: `Frais d'accompagnement — ${b.fullName}` });
     await audit(tx, ctx, "pay", "beneficiary", id, { amount: i.amount });
+    await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "beneficiary.pay", i.idempotencyKey, p.payment.id);
     return p.payment;
   });
 }

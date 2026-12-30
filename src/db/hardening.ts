@@ -55,11 +55,18 @@ BEGIN
 END; $f$ LANGUAGE plpgsql;
 
 DO $$ DECLARE t text; BEGIN
-  FOREACH t IN ARRAY ARRAY['stock_movements','fin_transactions','journal_entries','journal_lines','audit_logs','tax_rule_versions','tax_payments'] LOOP
+  FOREACH t IN ARRAY ARRAY['stock_movements','fin_transactions','journal_entries','journal_lines','audit_logs','tax_rule_versions','tax_payments','recipe_versions','asset_depreciations','packaging_movements'] LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS nm_immutable ON %I', t);
     EXECUTE format('CREATE TRIGGER nm_immutable BEFORE UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION nm_forbid_mutation()', t);
   END LOOP;
 END $$;
+
+-- Versements marketeurs : même immutabilité (déclencheur de la migration 0005), même exception de purge administrative.
+CREATE OR REPLACE FUNCTION prevent_marketer_settlement_mutation() RETURNS trigger AS $f$
+BEGIN
+  IF current_setting('app.allow_purge', true) = 'on' AND TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RAISE EXCEPTION 'Les règlements marketeurs sont immuables' USING ERRCODE = 'integrity_constraint_violation';
+END; $f$ LANGUAGE plpgsql;
 
 CREATE OR REPLACE FUNCTION nm_check_entry_balance() RETURNS trigger AS $f$
 DECLARE d numeric; c numeric;

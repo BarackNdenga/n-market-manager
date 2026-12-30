@@ -10,3 +10,4 @@ test-results/
 !.env.example
 !.env.hostinger.example
 .bootstrap.env
+backups/

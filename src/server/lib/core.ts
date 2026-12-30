@@ -25,7 +25,7 @@ export type Ctx = {
 };
 
 export const num = (v: string | number | null | undefined) => (v == null ? 0 : Number(v));
-export const today = todayKinshasa;
+export const today = () => todayKinshasa();
 
 export function requirePerm(ctx: Ctx, perm: string) {
   if (!ctx.permissions.includes(perm)) throw forbidden();

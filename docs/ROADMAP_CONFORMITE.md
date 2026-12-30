@@ -1,6 +1,8 @@
 # Conformité au cahier des charges — Néhémie Market
 
-Dernière revue : 23 décembre 2026. Source de référence : [`CAHIER_DES_CHARGES.md`](./CAHIER_DES_CHARGES.md).
+> Revue historique du 23 décembre 2026. L'état à jour est dans [`AUDIT_TECHNIQUE_FONCTIONNEL.md`](./AUDIT_TECHNIQUE_FONCTIONNEL.md).
+
+Dernière revue de cette page : 23 décembre 2026. Source de référence : [`CAHIER_DES_CHARGES.md`](./CAHIER_DES_CHARGES.md).
 
 ## Portée et réserve sur la source
 

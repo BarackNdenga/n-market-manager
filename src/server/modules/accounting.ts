@@ -4,16 +4,17 @@
  * (contrôle applicatif + contrainte PostgreSQL différée).
  */
 import { z } from "zod";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import type { Tx } from "@/server/db/tx";
 import { withTenant } from "@/server/db/tx";
-import { glAccounts, journalEntries, journalLines, journals, accountingAttestations } from "@/db/schema";
-import { AppError, audit, badRequest, nextNumber, num, round2, today, type Ctx } from "@/server/lib/core";
+import { accountingClosures, accounts, glAccounts, journalEntries, journalLines, journals, accountingAttestations, postingRules } from "@/db/schema";
+import { AppError, audit, badRequest, conflict, nextNumber, num, round2, toUsd, today, type Ctx } from "@/server/lib/core";
+import { todayKinshasa } from "@/lib/format";
 import { isBalanced } from "@/lib/cost-engine";
 
 export const DEFAULT_GL: [string, string, number, string][] = [
   ["101", "Capital social", 1, "equity"], ["110", "Report à nouveau", 1, "equity"],
-  ["244", "Matériel et mobilier", 2, "asset"],
+  ["244", "Matériel et mobilier", 2, "asset"], ["2844", "Amortissements du matériel", 2, "asset"],
   ["321", "Matières premières", 3, "asset"], ["338", "Emballages", 3, "asset"],
   ["361", "Produits finis", 3, "asset"], ["371", "Produits intermédiaires (semi-finis)", 3, "asset"],
   ["401", "Fournisseurs", 4, "liability"], ["411", "Clients", 4, "asset"], ["421", "Personnel, rémunérations dues", 4, "liability"],
@@ -24,30 +25,78 @@ export const DEFAULT_GL: [string, string, number, string][] = [
   ["608", "Achats d'emballages", 6, "expense"], ["612", "Transports", 6, "expense"], ["622", "Locations et charges locatives", 6, "expense"],
   ["624", "Entretien, réparations et maintenance", 6, "expense"], ["628", "Télécommunications", 6, "expense"],
   ["638", "Autres charges externes (administration)", 6, "expense"], ["658", "Charges diverses", 6, "expense"],
-  ["661", "Rémunérations du personnel", 6, "expense"], ["659", "Pertes et ajustements de stock", 6, "expense"],
+  ["64", "Impôts et taxes", 6, "expense"], ["661", "Rémunérations du personnel", 6, "expense"], ["659", "Pertes et ajustements de stock", 6, "expense"],
+  ["681", "Dotations aux amortissements d'exploitation", 6, "expense"],
   ["702", "Ventes de produits finis", 7, "income"], ["706", "Services vendus (formations, accompagnements)", 7, "income"],
+  ["656", "Pertes de change sur créances et dettes commerciales", 6, "expense"], ["756", "Gains de change sur créances et dettes commerciales", 7, "income"],
   ["736", "Variations de stocks de produits finis", 7, "income"], ["758", "Produits divers", 7, "income"],
 ];
 export const DEFAULT_JOURNALS: [string, string][] = [
   ["VT", "Journal des ventes"], ["AC", "Journal des achats"], ["TR", "Journal de trésorerie"], ["OD", "Opérations diverses"],
 ];
 
-export const stockAccount = (kind: string) =>
-  ({ raw_material: "321", packaging: "338", semi_finished: "371", finished: "361" } as Record<string, string>)[kind] ?? "321";
-export const treasuryAccount = (type: string) => ({ cash: "571", bank: "521", mobile_money: "541" } as Record<string, string>)[type] ?? "571";
-export const expenseAccount = (cat: string) => ({
-  raw_materials: "602", packaging: "608", transport: "612", salaries: "661", electricity: "6051", water: "6052",
-  rent: "622", maintenance: "624", communication: "628", administration: "638", other: "658",
-} as Record<string, string>)[cat] ?? "658";
-export const stockVariationAccount = (kind: string) => (kind === "finished" || kind === "semi_finished" ? "736" : "603");
+/**
+ * Règles d'imputation : les modules désignent une opération (« @sales », « @treasury.cash »…), jamais un numéro de compte.
+ * `code` est la valeur par défaut ; un comptable peut la remplacer dans Comptabilité → Règles. Une modification ne
+ * s'applique qu'aux nouvelles écritures : les écritures passées sont immuables.
+ */
+export const POSTING_RULES: Record<string, { label: string; code: string }> = {
+  "stock.raw_material": { label: "Stock de matières premières", code: "321" }, "stock.packaging": { label: "Stock d'emballages", code: "338" },
+  "stock.semi_finished": { label: "Stock de produits intermédiaires", code: "371" }, "stock.finished": { label: "Stock de produits finis", code: "361" },
+  "stock.variation": { label: "Coût des ventes et production stockée", code: "736" }, "stock.loss": { label: "Pertes et écarts de stock", code: "659" },
+  "treasury.cash": { label: "Caisse", code: "571" }, "treasury.bank": { label: "Banque", code: "521" }, "treasury.mobile_money": { label: "Mobile Money", code: "541" },
+  "customers": { label: "Clients", code: "411" }, "suppliers": { label: "Fournisseurs", code: "401" },
+  "sales": { label: "Ventes de produits", code: "702" }, "training": { label: "Formations et accompagnements", code: "706" }, "income.other": { label: "Autres recettes", code: "758" },
+  "commission": { label: "Commissions des marketeurs", code: "647" },
+  "fx.loss": { label: "Pertes de change", code: "656" }, "fx.gain": { label: "Gains de change", code: "756" },
+  "tax.IS": { label: "Impôt payé : IS", code: "64" }, "tax.IRPP": { label: "Impôt payé : IRPP", code: "64" }, "tax.VAT": { label: "Impôt payé : TVA", code: "64" },
+  "tax.IPR": { label: "Impôt payé : IPR", code: "64" }, "tax.OTHER": { label: "Impôt payé : autres taxes", code: "64" },
+  "asset.cost": { label: "Immobilisations : valeur d'achat", code: "244" }, "asset.depreciation": { label: "Immobilisations : amortissements cumulés", code: "2844" }, "asset.expense": { label: "Immobilisations : dotation de la période", code: "681" },
+  "opening": { label: "Contrepartie des soldes et stocks d'ouverture", code: "110" },
+  "expense.raw_materials": { label: "Dépense : matières premières", code: "602" }, "expense.packaging": { label: "Dépense : emballages", code: "608" },
+  "expense.transport": { label: "Dépense : transport", code: "612" }, "expense.salaries": { label: "Dépense : salaires", code: "661" },
+  "expense.electricity": { label: "Dépense : électricité", code: "6051" }, "expense.water": { label: "Dépense : eau", code: "6052" },
+  "expense.rent": { label: "Dépense : loyer", code: "622" }, "expense.maintenance": { label: "Dépense : entretien", code: "624" },
+  "expense.communication": { label: "Dépense : communication", code: "628" }, "expense.administration": { label: "Dépense : administration", code: "638" },
+  "expense.other": { label: "Dépense : autre", code: "658" },
+};
+const ruleRef = (key: string, fallback: string) => `@${key in POSTING_RULES ? key : fallback}`;
+export const stockAccount = (kind: string) => ruleRef(`stock.${kind}`, "stock.raw_material");
+export const treasuryAccount = (type: string) => ruleRef(`treasury.${type}`, "treasury.cash");
+export const expenseAccount = (cat: string) => ruleRef(`expense.${cat}`, "expense.other");
+
+export async function resolvedRules(tx: Tx, tenantId: string): Promise<Record<string, string>> {
+  const custom = await tx.select({ key: postingRules.ruleKey, code: postingRules.accountCode }).from(postingRules).where(eq(postingRules.tenantId, tenantId));
+  return { ...Object.fromEntries(Object.entries(POSTING_RULES).map(([k, v]) => [k, v.code])), ...Object.fromEntries(custom.map((r) => [r.key, r.code])) };
+}
+
+export const FX_LABEL = "Écart de change";
+/** Écart de change à ajouter à une écriture dont les deux côtés n'utilisent pas le même taux. */
+export const fxDifferenceLine = (debit: number, credit: number): Line[] => {
+  const diff = round2(debit - credit);
+  return diff > 0 ? [{ account: "@fx.gain", credit: diff, label: FX_LABEL }] : diff < 0 ? [{ account: "@fx.loss", debit: -diff, label: FX_LABEL }] : [];
+};
 
 export type Line = { account: string; debit?: number; credit?: number; label?: string };
+
+/** Verrou partagé par les écritures, exclusif pour une clôture : une écriture en cours ne peut pas se glisser après la clôture. */
+export const lockClosures = (tx: Tx, ctx: Ctx, exclusive = false) => tx.execute(exclusive
+  ? sql`select pg_advisory_xact_lock(hashtext(${`closure:${ctx.workspaceId}`}))` : sql`select pg_advisory_xact_lock_shared(hashtext(${`closure:${ctx.workspaceId}`}))`);
+export async function lockedUntil(tx: Tx, tenantId: string): Promise<string | null> {
+  const [r] = await tx.select({ d: sql<string | null>`max(${accountingClosures.periodEnd})::text` }).from(accountingClosures).where(and(eq(accountingClosures.tenantId, tenantId), isNull(accountingClosures.reopenedAt)));
+  return r?.d ?? null;
+}
 
 export async function postEntry(tx: Tx, ctx: Ctx, p: {
   journal: string; date: string; label: string; sourceType?: string; sourceId?: string; lines: Line[]; reversesId?: string;
 }) {
+  if (p.date > today()) throw badRequest("Une opération ne peut pas être datée dans le futur.");
+  await lockClosures(tx, ctx);
+  const until = await lockedUntil(tx, ctx.tenantId);
+  if (until && p.date <= until) throw conflict(`La période comptable est clôturée jusqu'au ${until.split("-").reverse().join("/")} : datez l'opération après cette date ou demandez la réouverture.`);
+  const rules = p.lines.some((l) => l.account.startsWith("@")) ? await resolvedRules(tx, ctx.tenantId) : {};
   const lines = p.lines
-    .map((l) => ({ account: l.account, debit: round2(l.debit ?? 0), credit: round2(l.credit ?? 0), label: l.label }))
+    .map((l) => ({ account: l.account.startsWith("@") ? rules[l.account.slice(1)] ?? l.account : l.account, debit: round2(l.debit ?? 0), credit: round2(l.credit ?? 0), label: l.label }))
     .filter((l) => l.debit > 0 || l.credit > 0);
   if (lines.length < 2) return null;
   if (!isBalanced(lines)) throw badRequest("Écriture comptable déséquilibrée : total débit ≠ total crédit.");
@@ -81,6 +130,50 @@ export async function reverseSourceEntries(tx: Tx, ctx: Ctx, sourceType: string,
       lines: ls.map((l) => ({ account: l.accountCode, debit: num(l.credit), credit: num(l.debit), label: l.label ?? undefined })),
     });
   }
+}
+
+// ───────────── Règles d'imputation ─────────────
+export async function listPostingRules(ctx: Ctx) {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const current = await resolvedRules(tx, ctx.tenantId);
+    return Object.entries(POSTING_RULES).map(([key, r]) => ({ key, label: r.label, defaultCode: r.code, code: current[key], customized: current[key] !== r.code }));
+  });
+}
+export const postingRuleSchema = z.object({ code: z.string().min(1) });
+export async function setPostingRule(ctx: Ctx, key: string, code: string) {
+  if (!(key in POSTING_RULES)) throw badRequest("Règle d'imputation inconnue.");
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const [account] = await tx.select().from(glAccounts).where(and(eq(glAccounts.tenantId, ctx.tenantId), eq(glAccounts.code, code)));
+    if (!account || !account.active) throw badRequest(`Le compte ${code} n'existe pas dans le plan comptable : créez-le d'abord.`);
+    const before = (await resolvedRules(tx, ctx.tenantId))[key];
+    await tx.insert(postingRules).values({ tenantId: ctx.tenantId, workspaceId: ctx.workspaceId, ruleKey: key, accountCode: code, updatedBy: ctx.userId })
+      .onConflictDoUpdate({ target: [postingRules.tenantId, postingRules.workspaceId, postingRules.ruleKey], set: { accountCode: code, updatedBy: ctx.userId, updatedAt: new Date() } });
+    await audit(tx, ctx, "update", "posting_rule", key, { before, after: code });
+    return { key, code };
+  });
+}
+
+/** Écriture d'ouverture d'un compte de trésorerie : débit trésorerie / crédit report à nouveau. */
+export async function postOpeningEntry(tx: Tx, ctx: Ctx, a: { id: string; name: string; type: string }, usd: number, date: string) {
+  return postEntry(tx, ctx, { journal: "OD", date, label: `Solde d'ouverture — ${a.name}`, sourceType: "opening", sourceId: a.id, lines: [{ account: treasuryAccount(a.type), debit: usd }, { account: "@opening", credit: usd }] });
+}
+export async function accountsWithoutOpening(tx: Tx, tenantId: string) {
+  return tx.select().from(accounts).where(and(eq(accounts.tenantId, tenantId), sql`${accounts.openingBalance} > 0`,
+    sql`not exists (select 1 from journal_entries e where e.source_type = 'opening' and e.source_id = ${accounts.id}::text and e.tenant_id = ${tenantId})`));
+}
+
+/** Reprise des soldes d'ouverture saisis avant cette règle : une écriture par compte, une seule fois. */
+export async function postMissingOpenings(ctx: Ctx) {
+  const { fxFor } = await import("./finance");
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const missing = await accountsWithoutOpening(tx, ctx.tenantId);
+    for (const a of missing) {
+      const date = todayKinshasa(a.createdAt);
+      await postOpeningEntry(tx, ctx, a, toUsd(num(a.openingBalance), await fxFor(tx, ctx.tenantId, a.currency, date)), date);
+    }
+    if (missing.length) await audit(tx, ctx, "create", "opening_entries", null, { accounts: missing.map((a) => a.name) });
+    return { count: missing.length };
+  });
 }
 
 // ───────────── Consultation ─────────────
@@ -194,8 +287,10 @@ export async function balanceSheet(ctx: Ctx, to: string | null) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const rows = await balances(tx, ctx.tenantId, null, to);
     const bs = rows.filter((r) => /^[1-5]/.test(r.code));
-    const assets = bs.filter((r) => r.balance > 0).map((r) => ({ code: r.code, label: r.label, amount: r.balance }));
-    const liabilities = bs.filter((r) => r.balance < 0).map((r) => ({ code: r.code, label: r.label, amount: round2(-r.balance) }));
+    // Les amortissements (comptes 28) se présentent à l'actif, en déduction des immobilisations.
+    const isAsset = (r: { code: string; balance: number }) => r.balance > 0 || r.code.startsWith("28");
+    const assets = bs.filter(isAsset).map((r) => ({ code: r.code, label: r.label, amount: r.balance }));
+    const liabilities = bs.filter((r) => r.balance < 0 && !isAsset(r)).map((r) => ({ code: r.code, label: r.label, amount: round2(-r.balance) }));
     const result = round2(rows.filter((r) => /^[67]/.test(r.code)).reduce((s, r) => s - r.balance, 0));
     const totalAssets = round2(assets.reduce((s, r) => s + r.amount, 0));
     const totalLiabilities = round2(liabilities.reduce((s, r) => s + r.amount, 0) + result);

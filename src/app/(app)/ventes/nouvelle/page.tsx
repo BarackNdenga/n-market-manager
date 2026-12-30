@@ -26,7 +26,7 @@ export default function NewSalePage() {
   const [accountId, setAccountId] = useState("");
   const [paid, setPaid] = useState<string>("");
   const [method, setMethod] = useState("cash");
-  const [notes, setNotes] = useState("");
+  const [notes, setNotes] = useState(""); const [validUntil, setValidUntil] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [key] = useState(newKey);
@@ -40,18 +40,18 @@ export default function NewSalePage() {
   const setLine = (i: number, patch: Partial<Line>) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
   const pick = (i: number, id: string) => { const p = sellable.find((x) => x.id === id); setLine(i, { productId: id, unitPrice: p ? String(Math.round(p.salePrice * fx * 100) / 100) : "" }); };
 
-  const submit = async (mode: "sale" | "order") => {
+  const submit = async (mode: "sale" | "order" | "quote") => {
     setBusy(true); setErr("");
     try {
       const body = {
-        mode, currency, customerId: customerId || undefined, posId: posId || undefined, saleDate: date, notes: notes || undefined, discount: Number(discount || 0), idempotencyKey: key,
+        mode, validUntil: mode === "quote" ? validUntil || undefined : undefined, currency, customerId: customerId || undefined, posId: posId || undefined, saleDate: date, notes: notes || undefined, discount: Number(discount || 0), idempotencyKey: key,
         items: lines.filter((l) => l.productId).map((l) => ({ productId: l.productId, qty: Number(l.qty), unitPrice: Number(l.unitPrice), discount: Number(l.discount || 0) })),
         payment: mode === "sale" && paidNum > 0 ? { accountId, amount: paidNum, method } : undefined,
       };
       if (!body.items.length) throw new Error("Ajoutez au moins un produit.");
       if (body.payment && !accountId) throw new Error("Choisissez le compte qui reçoit le paiement.");
       const r = await api<{ id: string }>("/sales", { body });
-      toast(mode === "sale" ? "Vente validée" : "Commande enregistrée");
+      toast({ sale: "Vente validée", order: "Commande enregistrée", quote: "Devis enregistré" }[mode]);
       router.replace(`/ventes/${r.id}`);
     } catch (e) { setErr((e as Error).message); setBusy(false); }
   };
@@ -99,6 +99,8 @@ export default function NewSalePage() {
               {err && <ErrorBox message={err} />}
               <Button className="w-full" loading={busy} onClick={() => submit("sale")}>Valider la vente</Button>
               <Button className="w-full" variant="secondary" disabled={busy} onClick={() => submit("order")}>Enregistrer comme commande en attente</Button>
+              <div className="border-t border-slate-100 pt-3"><Field label="Devis valable jusqu'au" help="Un devis exige un client. Il ne touche ni le stock ni la caisse."><input type="date" className={inputCls} value={validUntil} onChange={(e) => setValidUntil(e.target.value)} /></Field></div>
+              <Button className="w-full" variant="secondary" disabled={busy || !customerId} onClick={() => submit("quote")}>Enregistrer comme devis</Button>
             </div>
           </Card>
         </div>

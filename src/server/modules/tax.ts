@@ -4,6 +4,8 @@ import { db } from "@/db";
 import { taxObligations, taxPayments, taxProfiles, taxRuleVersions } from "@/db/schema";
 import { withTenant, type Tx } from "@/server/db/tx";
 import { AppError, audit, badRequest, notFound, today, type Ctx } from "@/server/lib/core";
+import { postEntry, treasuryAccount } from "./accounting";
+import { getAccount, recordFinTx } from "./finance";
 import { periodResult } from "@/server/modules/reports";
 
 export const TAX_TYPES = ["IS", "IRPP", "VAT", "IPR", "OTHER"] as const;
@@ -216,7 +218,7 @@ export async function declareObligation(ctx: Ctx, obligationId: string, input: z
 
 export const paymentSchema = z.object({
   amount: z.number().positive(), paymentDate: dateString, reference: z.string().trim().max(200).nullable().optional(),
-  evidenceReference: z.string().trim().max(500).nullable().optional(),
+  evidenceReference: z.string().trim().max(500).nullable().optional(), accountId: z.string().uuid().optional(),
 });
 export async function recordTaxPayment(ctx: Ctx, obligationId: string, input: z.infer<typeof paymentSchema>) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
@@ -233,8 +235,16 @@ export async function recordTaxPayment(ctx: Ctx, obligationId: string, input: z.
     if (alreadyPaid + input.amount > declaredAmount + 0.005) throw badRequest(`Le paiement dépasse le solde déclaré (${(declaredAmount - alreadyPaid).toFixed(2)} ${obligation.currency}).`);
     const [payment] = await tx.insert(taxPayments).values({
       tenantId: ctx.tenantId, obligationId: obligation.id, amount: String(input.amount), currency: obligation.currency,
-      paymentDate: input.paymentDate, reference: input.reference ?? null, evidenceReference: input.evidenceReference ?? null, createdBy: ctx.userId,
+      paymentDate: input.paymentDate, reference: input.reference ?? null, evidenceReference: input.evidenceReference ?? null, accountId: input.accountId ?? null, createdBy: ctx.userId,
     }).returning();
+    // Sans compte indiqué (impôt payé hors caisses suivies), le paiement reste une trace fiscale sans effet sur la trésorerie.
+    if (input.accountId) {
+      const account = await getAccount(tx, ctx.tenantId, input.accountId, true);
+      if (account.currency !== obligation.currency) throw badRequest(`L'obligation est en ${obligation.currency} : choisissez un compte en ${obligation.currency}.`);
+      const label = `Impôt ${obligation.taxType} ${obligation.periodFrom} → ${obligation.periodTo}`;
+      const f = await recordFinTx(tx, ctx, { accountId: account.id, date: input.paymentDate, kind: "tax_payment", amount: -input.amount, category: obligation.taxType, description: label, sourceType: "tax_payment", sourceId: payment.id });
+      await postEntry(tx, ctx, { journal: "TR", date: input.paymentDate, label, sourceType: "tax_payment", sourceId: payment.id, lines: [{ account: `@tax.${obligation.taxType}`, debit: f.usd }, { account: treasuryAccount(account.type), credit: f.usd }] });
+    }
     const totalPaid = alreadyPaid + input.amount;
     if (totalPaid + 0.005 >= declaredAmount) {
       await tx.update(taxObligations).set({ status: "paid" }).where(eq(taxObligations.id, obligation.id));

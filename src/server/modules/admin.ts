@@ -3,18 +3,19 @@ import { z } from "zod";
 import { createHash, randomBytes } from "crypto";
 import { and, asc, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { accounts, adminInvitations, adminWorkspaces, auditLogs, glAccounts, journals, locations, rolePermissions, taxProfiles, tenants, users } from "@/db/schema";
+import { accounts, adminInvitations, adminWorkspaces, auditLogs, exchangeRates, glAccounts, journals, locations, rolePermissions, taxProfiles, tenants, users } from "@/db/schema";
 import { ensureHardening, withTenant, type Tx } from "@/server/db/tx";
 import { hashPassword } from "@/server/auth/auth";
-import { AppError, audit, badRequest, conflict, notFound, type Ctx } from "@/server/lib/core";
+import { AppError, audit, badRequest, conflict, notFound, num, today, type Ctx } from "@/server/lib/core";
 import { ALL_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS } from "@/lib/permissions";
+import { settingsSchema } from "@/lib/settings-schema";
 import { DEFAULT_GL, DEFAULT_JOURNALS } from "./accounting";
 
 export const passwordSchema = z.string().min(10, "Mot de passe : 10 caractères minimum").regex(/[A-Za-z]/, "Au moins une lettre").regex(/\d/, "Au moins un chiffre");
 const TENANT_ROLE_ENUM = z.enum(["company_admin", "direction", "production_manager", "sales", "cashier", "accountant", "trainer", "marketer", "stock_manager"]);
 
 export async function seedTenantDefaults(tx: Tx, tenantId: string) {
-  await tx.insert(locations).values({ tenantId, name: "Entrepôt principal", type: "warehouse" });
+  await tx.insert(locations).values({ tenantId, name: "Entrepôt principal", type: "warehouse", isMain: true });
   await tx.insert(accounts).values([
     { tenantId, name: "Caisse principale USD", type: "cash", currency: "USD" },
     { tenantId, name: "Caisse principale CDF", type: "cash", currency: "CDF" },
@@ -250,28 +251,16 @@ export async function getSettings(ctx: Ctx) {
   if (!t) throw notFound();
   return t;
 }
-export const settingsSchema = z.object({
-  name: z.string().min(2).optional(), legalName: z.string().nullish(), address: z.string().nullish(), phone: z.string().nullish(), email: z.string().nullish(),
-  taxInfo: z.object({ rccm: z.string().optional(), idnat: z.string().optional(), nif: z.string().optional() }).optional(),
-  fxRate: z.number().positive().optional(), profitTarget: z.number().min(0).optional(), expiryAlertDays: z.number().int().min(1).max(365).optional(),
-  operationalConfig: z.object({
-    costMethod: z.enum(["lot_actual", "weighted_average"]),
-    approvalThresholds: z.object({ purchase: z.number().min(0), adjustment: z.number().min(0), loss: z.number().min(0) }),
-    threeWayMatchTolerancePct: z.number().min(0).max(100),
-    marketer: z.object({ stockLimit: z.number().min(0), commissionType: z.enum(["percentage", "fixed_unit", "base_price_gap"]), commissionValue: z.number().min(0) }),
-    units: z.array(z.object({ name: z.string().min(1), symbol: z.string().min(1), baseUnit: z.string().min(1), factor: z.number().positive() })),
-    purchaseCategories: z.array(z.string().min(1)),
-    paymentAccountTypes: z.array(z.enum(["cash", "bank", "mobile_money"])).min(1),
-    initialLocations: z.object({ warehouses: z.number().int().min(1), pointsOfSale: z.number().int().min(0) }),
-    taxes: z.array(z.object({ code: z.string().min(1), label: z.string().min(1), ratePct: z.number().min(0).max(100), includedInPrice: z.boolean() })),
-    priceRounding: z.enum(["none", "usd_1", "cdf_500"]),
-    indirectCostAllocation: z.enum(["per_unit", "per_hour", "cost_pct"]),
-    expenseApprovalThreshold: z.number().min(0),
-    expenseReceiptThreshold: z.number().min(0),
-    marginBasis: z.enum(["on_cost", "on_price"]),
-    monthlyBudgetsEnabled: z.boolean(),
-  }).optional(),
-});
+export { settingsSchema };
+/** Historise un taux. Le premier enregistrement conserve aussi l'ancien taux pour les dates antérieures. */
+async function recordRate(tx: Tx, ctx: Ctx, previousRate: number, date: string, rate: number, note?: string | null) {
+  await tx.insert(exchangeRates).values({ tenantId: ctx.tenantId, rateDate: "1970-01-01", rate: String(previousRate), note: "Taux en vigueur avant l'historique", createdBy: ctx.userId }).onConflictDoNothing();
+  await tx.insert(exchangeRates).values({ tenantId: ctx.tenantId, rateDate: date, rate: String(rate), note: note ?? null, createdBy: ctx.userId })
+    .onConflictDoUpdate({ target: [exchangeRates.tenantId, exchangeRates.rateDate], set: { rate: String(rate), note: note ?? null, createdBy: ctx.userId } });
+}
+export async function listExchangeRates(ctx: Ctx) {
+  return withTenant(ctx.tenantId, ctx.workspaceId, (tx) => tx.select().from(exchangeRates).where(eq(exchangeRates.tenantId, ctx.tenantId)).orderBy(desc(exchangeRates.rateDate)).limit(100));
+}
 export async function updateSettings(ctx: Ctx, i: z.infer<typeof settingsSchema>) {
   const patch: Partial<typeof tenants.$inferInsert> = {};
   if (i.name) patch.name = i.name;
@@ -280,10 +269,16 @@ export async function updateSettings(ctx: Ctx, i: z.infer<typeof settingsSchema>
   if (i.fxRate !== undefined) patch.fxRate = String(i.fxRate);
   if (i.profitTarget !== undefined) patch.profitTarget = String(i.profitTarget);
   if (i.expiryAlertDays !== undefined) patch.expiryAlertDays = i.expiryAlertDays;
-  if (i.operationalConfig !== undefined) patch.operationalConfig = i.operationalConfig;
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const [before] = await tx.select().from(tenants).where(eq(tenants.id, ctx.tenantId)).for("update");
+    if (!before) throw notFound();
+    // Fusion : modifier un paramètre ne touche jamais aux autres.
+    if (i.operationalConfig) patch.operationalConfig = { ...before.operationalConfig, ...i.operationalConfig };
+    if (!Object.keys(patch).length) throw badRequest("Aucune modification.");
+    if (i.fxRate !== undefined && i.fxRate !== num(before.fxRate)) await recordRate(tx, ctx, num(before.fxRate), today(), i.fxRate);
     const [t] = await tx.update(tenants).set(patch).where(eq(tenants.id, ctx.tenantId)).returning();
-    await audit(tx, ctx, "update", "settings", ctx.tenantId, i);
+    const previous = Object.fromEntries(Object.keys(patch).map((k) => [k, before[k as keyof typeof before]]));
+    await audit(tx, ctx, "update", "settings", ctx.tenantId, { before: previous, after: i });
     return t;
   });
 }

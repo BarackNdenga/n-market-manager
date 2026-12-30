@@ -18,7 +18,7 @@ export default function SalesPage() {
     <div>
       <PageHeader title="Ventes" subtitle="Factures, commandes, encaissements, retours" actions={can("sales.create") && <Link href="/ventes/nouvelle"><Button><Plus className="h-4 w-4" />Nouvelle vente</Button></Link>} />
       <DataTable<S> loading={loading} rows={data} searchKeys={["number", "invoice_number", "customer_name"]} onRowClick={(s) => router.push(`/ventes/${s.id}`)}
-        toolbar={<><Select value={status} onChange={setStatus} placeholder="Tous les statuts" options={["order", "validated", "cancelled"].map((v) => ({ value: v, label: STATUS_LABELS[v] }))} /><DateRange from={r.from} to={r.to} onChange={(from, to) => setR({ from, to })} /></>}
+        toolbar={<><Select value={status} onChange={setStatus} placeholder="Tous les statuts" options={["quote", "order", "validated", "cancelled"].map((v) => ({ value: v, label: STATUS_LABELS[v] }))} /><DateRange from={r.from} to={r.to} onChange={(from, to) => setR({ from, to })} /></>}
         columns={[
           { key: "sale_date", label: "Date", render: (s) => fmtDate(s.sale_date) },
           { key: "number", label: "N°", render: (s) => <div><div className="font-medium text-navy-900">{s.invoice_number ?? s.number}</div>{s.invoice_number && <div className="text-xs text-slate-500">{s.number}</div>}</div> },

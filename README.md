@@ -13,7 +13,7 @@ Langue : français · Devises : USD (base) et CDF · Fuseau : Africa/Kinshasa ·
 | Sécurité | Argon2id (`@node-rs/argon2`), sessions serveur à jeton haché SHA-256, RBAC, RLS PostgreSQL | |
 | Documents | PDFKit, ExcelJS, qrcode | |
 | Tests | Vitest (unitaires, intégration PostgreSQL réel, E2E API) | Vitest remplace Jest |
-| Production | Docker Compose, PostgreSQL 16 et Caddy (VPS Hostinger) | Image Docker publiée dans GHCR à chaque push sur `main` |
+| Production | Docker Compose, PostgreSQL 16 et Caddy (VPS Hostinger) | Image Docker publiée dans GHCR après un push sur `main`, si les contrôles réussissent |
 
 ## Démarrage rapide (développement)
 ```bash
@@ -22,7 +22,7 @@ npm run dev                     # http://localhost:3000
 ```
 Pour le développement local, définissez dans un fichier `.env` une `DATABASE_URL` pointant vers une base de développement uniquement. Pour la production sur **Hostinger VPS**, suivez `docs/DEPLOY.md` : Docker Compose, PostgreSQL non exposé sur Internet, Caddy/HTTPS, bootstrap initial et sauvegardes. L’hébergement mutualisé standard n’est pas la cible de déploiement de cette application.
 
-Aucun formulaire public ne permet de créer un compte. L'administrateur choisit un poste dans Administration → Utilisateurs, renseigne le nom et l'adresse e-mail, puis transmet le lien d'invitation à usage unique, valable 7 jours. Le destinataire choisit son mot de passe; le rôle choisi est appliqué côté serveur. Chaque administrateur, y compris un coadministrateur, dispose d'un espace et d'un tableau de bord distincts. Le rôle marketeur n'accède pas par défaut aux ventes détaillées, aux clients ni aux finances. L'envoi est manuel (copie ou partage WhatsApp), aucun service e-mail n'est requis. Voir `docs/USER_GUIDE.md` et `docs/ADMIN_WORKSPACES.md`.
+Aucun formulaire public ne permet de créer un compte. L'administrateur choisit un poste dans Administration → Utilisateurs, renseigne le nom et l'adresse e-mail, puis transmet le lien d'invitation à usage unique, valable 7 jours. Le destinataire choisit son mot de passe; le rôle choisi est appliqué côté serveur. Chaque administrateur, y compris un coadministrateur, dispose d'un espace et d'un tableau de bord distincts. Le rôle marketeur ne voit que ses propres ventes et clients, et n'accède pas aux finances. L'envoi est manuel (copie ou partage WhatsApp), aucun service e-mail n'est requis. Voir `docs/USER_GUIDE.md` et `docs/ADMIN_WORKSPACES.md`.
 
 ## Tests
 ```bash
@@ -31,7 +31,7 @@ npx vitest run tests/unit
 npx vitest run tests/integration
 npx vitest run tests/e2e
 ```
-Les tests créent leurs propres entreprises jetables et les purgent ensuite. Couverture des 20 scénarios obligatoires :
+Les tests créent leurs propres entreprises jetables et les purgent ensuite. N'utilisez jamais la base de production. Couverture du premier cahier des charges (les 20 scénarios du prompt directeur sont dans `docs/AUDIT_TECHNIQUE_FONCTIONNEL.md`) :
 
 | # | Scénario | Fichier |
 |---|---|---|
@@ -51,6 +51,7 @@ Les tests créent leurs propres entreprises jetables et les purgent ensuite. Cou
 Autres garanties testées : idempotence (clés dupliquées, requêtes concurrentes), vente concurrente sans stock négatif, immuabilité des mouvements, équilibre débit/crédit (applicatif + contrainte PostgreSQL), CSRF, Argon2id, cookies HttpOnly.
 
 ## Documentation
+- `docs/AUDIT_TECHNIQUE_FONCTIONNEL.md` — diagnostic, défauts corrigés, état des modules, contrôles exécutés, limites et décisions à prendre.
 - `docs/CAHIER_DES_CHARGES.md` — copie du cahier des charges transmis, incluant les sections 18 à 20 complètes (Dépenses, rentabilité et test complémentaire).
 - `docs/ROADMAP_CONFORMITE.md` — état de conformité, corrections intégrées, tests et écarts restant à couvrir avant livraison complète.
 - `docs/ARCHITECTURE.md` — architecture, modèle de données, règles métier, phasage, risques.
@@ -63,9 +64,9 @@ Autres garanties testées : idempotence (clés dupliquées, requêtes concurrent
 ## Limites connues (honnêteté)
 - États SYSCOHADA (bilan, compte de résultat, trésorerie) : **provisoires**, à faire valider par un professionnel comptable agréé ; l'application l'indique sur chaque état.
 - Les limites qualité (pH, Brix…) et durées de conservation ne sont **jamais inventées** : elles doivent être saisies et validées par un responsable qualité.
-- Comptabilité tenue en USD (devise de base) ; les opérations en CDF sont converties au taux enregistré sur le document. Un transfert interne exige deux comptes de même devise.
+- Comptabilité tenue en USD (devise de base) ; les opérations en CDF sont converties au taux enregistré sur le document. Un transfert entre deux devises exige le montant reçu ; le taux obtenu est conservé.
 - Les rapports d'états comptables ne disposent pas encore d'export PDF dédié (exports PDF/Excel des rapports métier disponibles).
-- Pas de module de paie ni de TVA détaillée.
+- Pas de module de paie, de budget, de prévisions ni de TVA détaillée. Liste complète : `docs/AUDIT_TECHNIQUE_FONCTIONNEL.md`.
 
 ## Contributions
 Les contributions sont les bienvenues : ouvrez d'abord une issue pour décrire le besoin ou le bug, puis proposez une pull request ciblée avec les tests correspondants. Ne publiez jamais de secrets, mots de passe, données d'entreprise ou sauvegardes dans une issue ou une pull request.
