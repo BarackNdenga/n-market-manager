@@ -51,7 +51,7 @@ export function Kpi({ label, value, hint, tone = "default", icon }: { label: str
   const t = { default: "text-navy-900", good: "text-emerald-600", bad: "text-red-600", warn: "text-amber-600" }[tone];
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-      <div className="flex items-center justify-between gap-2 text-xs font-medium uppercase tracking-wide text-slate-500"><span>{label}</span>{icon}</div>
+      <div className="flex items-center justify-between gap-2 text-xs font-medium uppercase tracking-wide text-slate-500"><span className="min-w-0 wrap-anywhere">{label}</span>{icon}</div>
       <div className={cx("mt-1.5 text-xl font-bold sm:text-2xl", t)}>{value}</div>
       {hint && <div className="mt-1 text-xs text-slate-500">{hint}</div>}
     </div>
@@ -280,11 +280,13 @@ export function DataTable<T extends Record<string, unknown>>({ columns, rows, se
   );
 }
 
+/** Fait défiler la barre d'onglets, jamais la page, jusqu'à l'onglet ouvert. */
+const reveal = (el: HTMLElement | null) => { const bar = el?.parentElement; if (el && bar) { const left = el.offsetLeft - bar.offsetLeft; if (left < bar.scrollLeft || left + el.offsetWidth > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = left - 24; } };
 export function Tabs({ tabs, value, onChange }: { tabs: { id: string; label: string }[]; value: string; onChange: (id: string) => void }) {
   return (
     <div className="mb-4 flex gap-1 overflow-x-auto border-b border-slate-200" role="tablist">
       {tabs.map((t) => (
-        <button key={t.id} role="tab" aria-selected={value === t.id} onClick={() => onChange(t.id)}
+        <button key={t.id} role="tab" aria-selected={value === t.id} ref={value === t.id ? reveal : undefined} onClick={() => onChange(t.id)}
           className={cx("whitespace-nowrap border-b-2 px-3.5 py-2 text-sm font-medium transition", value === t.id ? "border-navy-900 text-navy-900" : "border-transparent text-slate-500 hover:text-slate-800")}>{t.label}</button>
       ))}
     </div>
@@ -302,15 +304,15 @@ export function Dl({ items }: { items: [string, ReactNode][] }) {
 export function DateRange({ from, to, onChange }: { from: string; to: string; onChange: (from: string, to: string) => void }) {
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm">
-      <input type="date" value={from} onChange={(e) => onChange(e.target.value, to)} className={cx(inputCls, "w-auto")} aria-label="Du" />
+      <input type="date" value={from} onChange={(e) => onChange(e.target.value, to)} className={cx(inputCls, "w-auto!")} aria-label="Du" />
       <span className="text-slate-400">au</span>
-      <input type="date" value={to} onChange={(e) => onChange(from, e.target.value)} className={cx(inputCls, "w-auto")} aria-label="Au" />
+      <input type="date" value={to} onChange={(e) => onChange(from, e.target.value)} className={cx(inputCls, "w-auto!")} aria-label="Au" />
     </div>
   );
 }
 export function Select({ value, onChange, options, placeholder, className }: { value: string; onChange: (v: string) => void; options: { value: string; label: string }[]; placeholder?: string; className?: string }) {
   return (
-    <select value={value} onChange={(e) => onChange(e.target.value)} className={cx(inputCls, "w-auto", className)}>
+    <select value={value} onChange={(e) => onChange(e.target.value)} className={cx(inputCls, "w-auto! max-w-full", className)}>
       {placeholder !== undefined && <option value="">{placeholder}</option>}
       {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
     </select>

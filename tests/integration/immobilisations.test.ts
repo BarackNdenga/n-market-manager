@@ -6,6 +6,7 @@ import * as assets from "@/server/modules/assets";
 import * as acc from "@/server/modules/accounting";
 import * as fin from "@/server/modules/finance";
 import * as reports from "@/server/modules/reports";
+import * as tax from "@/server/modules/tax";
 import { today } from "@/server/lib/core";
 
 let t: Awaited<ReturnType<typeof newTenant>>; let cash: string;
@@ -34,6 +35,9 @@ describe("Immobilisations", () => {
     const [a] = await assets.listAssets(t.ctx);
     expect(a).toMatchObject({ depreciated: 250, netValue: 950 });
     expect(await balance("681")).toBe(250);
+  });
+  it("la page Fiscalité reprend les biens et leurs amortissements", async () => {
+    expect((await tax.overview(t.ctx)).assets).toEqual({ count: 1, cost: 1200, netValue: 950 });
   });
   it("le résultat du tableau de bord reste égal au compte de résultat", async () => {
     const r = await withTenant(t.tenantId, t.workspaceId, (tx) => reports.periodResult(tx, t.tenantId, `${y}-01-01`, `${y}-12-31`));

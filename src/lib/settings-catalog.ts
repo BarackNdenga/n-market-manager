@@ -80,7 +80,7 @@ export const SETTINGS: Setting[] = [
     modules: [d.label], impact: "Les nouveaux numéros l'utilisent. La suite continue sans trou et les anciens numéros ne changent pas.", checks: "Créez un document et vérifiez son numéro.",
     preview: (v) => `Le prochain numéro commencera par ${v}-, avec la même suite.`,
   })),
-  config("entryApproval")({
+  make((s) => s.operationalConfig?.entryApproval ?? "none", (v) => ({ operationalConfig: { entryApproval: v } }))({
     key: "accounting.entryApproval", group: "Comptabilité", label: "Validation des écritures manuelles", keywords: "écriture comptable validation double contrôle manuelle brouillon", type: "select", options: [{ value: "none", label: "Enregistrée tout de suite" }, { value: "required", label: "Validée par une autre personne" }],
     purpose: "Fait contrôler chaque écriture manuelle avant qu'elle compte.", how: "L'écriture attend dans Comptabilité, onglet « À valider ». Une autre personne ayant le droit de valider l'accepte ou la refuse avec un motif.", values: "Enregistrement direct, ou validation par une autre personne.",
     needs: "Au moins deux personnes : une qui saisit, une qui valide.", modules: ["Comptabilité"], impact: "S'applique aux prochaines écritures manuelles. Les écritures automatiques des ventes, achats et dépenses ne sont pas concernées.", checks: "Saisissez une écriture d'essai et vérifiez qu'elle attend une validation.",

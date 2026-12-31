@@ -42,4 +42,7 @@ describe("Recherche contextuelle", () => {
   ])("%s", (q, key) => { expect(searchHelp(q)[0]?.key).toContain(key); });
   it("ne renvoie rien pour une question étrangère à l'application", () => { expect(searchHelp("météo demain")).toEqual([]); });
   it("chaque guide donne des étapes et une page", () => { for (const g of GUIDES) { expect(g.steps.length).toBeGreaterThan(1); expect(g.href).toMatch(/^\//); } });
+  it("affiche la règle réellement appliquée quand la validation des écritures n'a jamais été réglée", () => {
+    expect(SETTINGS.find((s) => s.key === "accounting.entryApproval")!.read({})).toBe("none");
+  });
 });

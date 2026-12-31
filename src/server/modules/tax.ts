@@ -68,6 +68,10 @@ export async function overview(ctx: Ctx) {
     const { taxes = [], invoiceTaxes = { enabled: false } } = await getConfig(tx, ctx.tenantId);
     const purchasesByCurrency = currencyTotals(supplierInvoices.rows as { currency: string; total: string }[]);
     const expensesByCurrency = currencyTotals(expenses.rows as { currency: string; total: string }[]);
+    const [owned] = (await tx.execute(sql`
+      select count(*)::int as count, coalesce(sum(a.cost_usd), 0) as cost,
+        coalesce(sum(a.cost_usd - a.prior_usd - (select coalesce(sum(d.amount_usd), 0) from asset_depreciations d where d.asset_id = a.id)), 0) as net
+      from fixed_assets a where a.tenant_id = ${ctx.tenantId} and a.status = 'active'`)).rows as { count: number; cost: string; net: string }[];
     const result = await periodResult(tx, ctx.tenantId, yearFrom, asOf);
     const obligations = await tx.execute(sql`
       select o.id, o.tax_type, o.period_from, o.period_to, o.due_date, o.currency, o.indicative_amount,
@@ -101,6 +105,7 @@ export async function overview(ctx: Ctx) {
       revenue: { month: monthSales, year: yearSales },
       purchases: purchasesByCurrency,
       expenses: expensesByCurrency,
+      assets: { count: owned.count, cost: Number(owned.cost), netValue: Number(owned.net) },
       taxTotals,
       invoiceTaxes: { taxes, ...invoiceTaxes, month: currencyTotals((collected.rows as { currency: string; month: string }[]).map((r) => ({ currency: r.currency, total: r.month }))), year: currencyTotals(collected.rows as { currency: string; total: string }[]) },
       accountingResult: { amount: result.netResult, currency: "USD", note: "Résultat issu de la comptabilité existante, dont la devise de base est actuellement USD." },
