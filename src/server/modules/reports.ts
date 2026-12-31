@@ -280,7 +280,7 @@ export async function buildReport(ctx: Ctx, type: string, from: string, to: stri
 
 // ───────────── Recherche globale ─────────────
 export async function globalSearch(ctx: Ctx, term: string) {
-  const like = `%${term}%`;
+  const like = `%${term}%`, own = ctx.role === "marketer"; // un marketeur ne retrouve que ses clients et ses ventes
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const p = ctx.permissions;
     const out: { type: string; label: string; sub?: string; href: string }[] = [];
@@ -289,9 +289,9 @@ export async function globalSearch(ctx: Ctx, term: string) {
       for (const r of (await tx.execute(s)).rows as Row[]) out.push(map(r));
     };
     await run("products.view", sql`select id, name, sku from products where tenant_id = ${ctx.tenantId} and (name ilike ${like} or sku ilike ${like}) limit 5`, (r) => ({ type: "Produit", label: String(r.name), sub: String(r.sku), href: "/produits" }));
-    await run("customers.view", sql`select id, name, phone from customers where tenant_id = ${ctx.tenantId} and (name ilike ${like} or phone ilike ${like} or code ilike ${like}) limit 5`, (r) => ({ type: "Client", label: String(r.name), sub: String(r.phone ?? ""), href: `/clients/${r.id}` }));
+    await run("customers.view", sql`select id, name, phone from customers where tenant_id = ${ctx.tenantId} and (${!own} or created_by = ${ctx.userId} or exists (select 1 from sales s where s.customer_id = customers.id and s.seller_id = ${ctx.userId})) and (name ilike ${like} or phone ilike ${like} or code ilike ${like}) limit 5`, (r) => ({ type: "Client", label: String(r.name), sub: String(r.phone ?? ""), href: `/clients/${r.id}` }));
     await run("suppliers.view", sql`select id, name from suppliers where tenant_id = ${ctx.tenantId} and (name ilike ${like} or code ilike ${like}) limit 5`, (r) => ({ type: "Fournisseur", label: String(r.name), href: `/fournisseurs` }));
-    await run("sales.view", sql`select id, number, invoice_number from sales where tenant_id = ${ctx.tenantId} and (number ilike ${like} or invoice_number ilike ${like}) limit 5`, (r) => ({ type: "Vente", label: String(r.invoice_number ?? r.number), href: `/ventes/${r.id}` }));
+    await run("sales.view", sql`select id, number, invoice_number from sales where tenant_id = ${ctx.tenantId} and (${!own} or seller_id = ${ctx.userId}) and (number ilike ${like} or invoice_number ilike ${like}) limit 5`, (r) => ({ type: "Vente", label: String(r.invoice_number ?? r.number), href: `/ventes/${r.id}` }));
     await run("traceability.view", sql`select l.id, l.lot_number, p.name from lots l join products p on p.id = l.product_id where l.tenant_id = ${ctx.tenantId} and (l.lot_number ilike ${like} or l.supplier_lot_ref ilike ${like}) limit 5`, (r) => ({ type: "Lot", label: String(r.lot_number), sub: String(r.name), href: `/tracabilite/${r.id}` }));
     await run("production.view", sql`select id, number, lot_number from productions where tenant_id = ${ctx.tenantId} and (number ilike ${like} or lot_number ilike ${like}) limit 5`, (r) => ({ type: "Production", label: String(r.number), sub: String(r.lot_number ?? ""), href: `/production/${r.id}` }));
     await run("training.view", sql`select id, full_name, code from beneficiaries where tenant_id = ${ctx.tenantId} and (full_name ilike ${like} or code ilike ${like}) limit 5`, (r) => ({ type: "Bénéficiaire", label: String(r.full_name), sub: String(r.code), href: `/accompagnements` }));

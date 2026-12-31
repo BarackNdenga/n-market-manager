@@ -75,7 +75,18 @@ scripts/restore.sh --essai backups/<fichier>.dump   # restaure dans une base tem
 
 Le script garde les 14 dernières sauvegardes (`BACKUP_KEEP` pour changer). Copiez ensuite le fichier, chiffré, hors du VPS. Pour une sauvegarde chaque nuit, ajoutez avec `crontab -e` : `30 2 * * * cd /chemin/n-market-manager && scripts/backup.sh >> backups/journal.log 2>&1`.
 
-### Mettre à jour
+### Mettre à jour sans GitHub
+
+C'est la méthode pour le serveur actuel (projet Hostinger Docker dans `/docker/n-market-manager`). `bash deploy/build.sh` fabrique un seul fichier, `deploy/dist/n-market-installer.sh`. Depuis votre ordinateur :
+
+```bash
+scp n-market-installer.sh root@ADRESSE_DU_SERVEUR:/root/
+ssh -t root@ADRESSE_DU_SERVEUR bash /root/n-market-installer.sh
+```
+
+L'installateur construit la version pendant que le site reste ouvert, sauvegarde la base, essaie la mise à niveau sur une copie de vos données, puis bascule (environ une minute de coupure). Si une étape échoue, il remet seul l'ancienne version et ses données. Il programme ensuite une sauvegarde chaque nuit à 2 h 30. À la fin, il affiche la commande exacte pour revenir en arrière.
+
+### Mettre à jour depuis GitHub
 
 Un push sur `main` lance les contrôles ; l'image n'est publiée dans GHCR que s'ils réussissent. Le VPS ne se met pas à jour seul :
 
@@ -91,6 +102,8 @@ Vérifiez `/api/health`, connectez-vous, ouvrez le tableau de bord puis **Admini
 
 ### Revenir en arrière
 
+Après l'installateur, utilisez la commande qu'il a affichée. Après une mise à jour depuis GitHub :
+
 Les données saisies depuis la sauvegarde sont perdues. Le script demande de taper OUI avant de remplacer la base.
 
 ```bash
@@ -100,7 +113,7 @@ docker image tag n-market-manager:avant ghcr.io/barackndenga/n-market-manager:la
 docker compose up -d app
 ```
 
- Ne publiez pas les sauvegardes, mots de passe, données clients ou fichiers `.env`.
+Ne publiez pas les sauvegardes, mots de passe, données clients ou fichiers `.env`.
 
 ## Dépannage
 

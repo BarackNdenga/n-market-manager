@@ -4,6 +4,7 @@ import * as fin from "@/server/modules/finance";
 import * as master from "@/server/modules/master";
 import * as sales from "@/server/modules/sales";
 import { ask, suggestions } from "@/server/modules/assistant";
+import { globalSearch } from "@/server/modules/reports";
 import { adjustSchema, adjustStock } from "@/server/modules/stock";
 import { DEFAULT_ROLE_PERMISSIONS } from "@/lib/permissions";
 
@@ -29,6 +30,19 @@ describe("Assistant de gestion", () => {
     const seller = { ...t.ctx, permissions: DEFAULT_ROLE_PERMISSIONS.sales }; expect(suggestions(seller).map((s) => s.key)).not.toContain("cash");
     const denied = await ask(seller, "Résume ma trésorerie"); expect(denied.key).toBe("denied"); expect(denied.facts).toHaveLength(0);
     const unknown = await ask(t.ctx, "Quelle est la capitale du Japon ?"); expect(unknown.key).toBe("unknown"); expect(unknown.facts).toHaveLength(0);
+  });
+  it("un marketeur ou un caissier n'obtient pas les chiffres de toute l'entreprise", async () => {
+    const marketer = { ...t.ctx, role: "marketer" as const, userId: crypto.randomUUID(), permissions: [...DEFAULT_ROLE_PERMISSIONS.marketer, "customers.view", "reports.view"] };
+    const cashier = { ...t.ctx, role: "cashier" as const, permissions: DEFAULT_ROLE_PERMISSIONS.cashier };
+    for (const who of [marketer, cashier]) for (const q of ["Comment vont mes ventes ?", "Quels produits sont les plus rentables ?"]) expect((await ask(who, q)).key).toBe("denied");
+    expect((await ask(marketer, "Quels clients me doivent de l'argent ?")).key).toBe("denied");
+    expect(JSON.stringify(await ask(marketer, "Y a-t-il des anomalies ?"))).not.toContain("Fromage"); expect(JSON.stringify(await ask(cashier, "Y a-t-il des anomalies ?"))).not.toContain("Fromage");
+  });
+  it("la recherche ne montre à un marketeur que ses clients et ses ventes", async () => {
+    await master.createCustomer(t.ctx, master.customerSchema.parse({ name: "Client Réservé" })); const [s] = await sales.listSales(t.ctx, {});
+    const marketer = { ...t.ctx, role: "marketer" as const, userId: crypto.randomUUID(), permissions: [...DEFAULT_ROLE_PERMISSIONS.marketer, "customers.view"] };
+    expect(await globalSearch(t.ctx, "Réservé")).toHaveLength(1); expect(await globalSearch(t.ctx, String(s.number))).toHaveLength(1);
+    expect(await globalSearch(marketer, "Réservé")).toHaveLength(0); expect(await globalSearch(marketer, String(s.number))).toHaveLength(0);
   });
   it("retrouve une fiche par son nom", async () => { const a = await ask(t.ctx, "Yaourt"); expect(a.links!.some((l) => l.label.includes("Yaourt"))).toBe(true); });
 });

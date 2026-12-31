@@ -59,14 +59,16 @@ Autres garanties testées : idempotence (clés dupliquées, requêtes concurrent
 - `docs/DEPLOY.md` — déploiement sur Hostinger VPS avec Docker Compose, PostgreSQL privé, Caddy/HTTPS, image GHCR, bootstrap initial et sauvegardes.
 - `docs/ADMIN_WORKSPACES.md` — séparation par administrateur, règles d'attribution et quarantaine de l'historique.
 - Image conteneur : `ghcr.io/barackndenga/n-market-manager:latest` (construite par `.github/workflows/publish.yml`).
-- API : **`/api/openapi.json`** (OpenAPI 3, généré depuis le registre des routes, avec les permissions requises par route).
+- API : **`/api/openapi.json`** (OpenAPI 3, connexion requise, généré depuis le registre des routes, avec les permissions requises par route).
 
 ## Limites connues (honnêteté)
 - États SYSCOHADA (bilan, compte de résultat, trésorerie) : **provisoires**, à faire valider par un professionnel comptable agréé ; l'application l'indique sur chaque état.
 - Les limites qualité (pH, Brix…) et durées de conservation ne sont **jamais inventées** : elles doivent être saisies et validées par un responsable qualité.
 - Comptabilité tenue en USD (devise de base) ; les opérations en CDF sont converties au taux enregistré sur le document. Un transfert entre deux devises exige le montant reçu ; le taux obtenu est conservé.
-- Les rapports d'états comptables ne disposent pas encore d'export PDF dédié (exports PDF/Excel des rapports métier disponibles).
-- Pas de module de paie, de budget, de prévisions ni de TVA détaillée. Liste complète : `docs/AUDIT_TECHNIQUE_FONCTIONNEL.md`.
+- Les prévisions dépendent des hypothèses saisies ; elles ne sont pas des opérations réelles.
+- Aucun taux de taxe n'est fourni. La taxe payée aux fournisseurs n'est pas suivie séparément.
+- Les notifications restent dans l'application. L'assistant répond à des questions types, sans modèle d'IA.
+- Pas de module de paie ni de pièces jointes. Liste complète : `docs/AUDIT_TECHNIQUE_FONCTIONNEL.md`.
 
 ## Contributions
 Les contributions sont les bienvenues : ouvrez d'abord une issue pour décrire le besoin ou le bug, puis proposez une pull request ciblée avec les tests correspondants. Ne publiez jamais de secrets, mots de passe, données d'entreprise ou sauvegardes dans une issue ou une pull request.

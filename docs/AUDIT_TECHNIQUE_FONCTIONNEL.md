@@ -3,8 +3,8 @@
 Date : 31 décembre 2026. Base examinée : version publiée `db8a47c`, puis version consolidée dans ce dépôt.
 
 **Ce qui a été examiné** : le code, les migrations, la base PostgreSQL recréée localement et l'application lancée localement dans un navigateur.
-Du site en production, seules les pages publiques ont été lues.
-**Ce qui n'a pas été examiné** : l'intérieur du site avec un compte, la base de production, le VPS et les échanges antérieurs avec d'autres assistants.
+Du site en production, seules les pages publiques et les journaux techniques ont été lus.
+**Ce qui n'a pas été examiné** : l'intérieur du site avec un compte, la base de production et les échanges antérieurs avec d'autres assistants.
 
 ## 1. Conclusion
 
@@ -17,12 +17,12 @@ La version publiée contient les migrations `0007` et `0008`, mais elles manquai
 - une installation neuve échoue (`column "operational_config" does not exist`) ;
 - pour une entreprise existante, le tableau de bord et les paramètres échouent, tandis que les comptes de caisse fonctionnent.
 
-Lecture publique du site le 31 décembre 2026 (`/api/health`, `/api/openapi.json`, page de connexion, sans compte) : le service répond, HTTPS est actif, l'API refuse l'accès sans session. Sa description contient `operationalConfig` : **le site utilise donc une version concernée** (commit `924fa57` ou suivant). Le tableau de bord et les paramètres y échouent, sauf si la colonne a été ajoutée à la main. Cela reste à constater avec un compte.
+Lecture publique du site le 31 décembre 2026 (`/api/health`, `/api/openapi.json`, page de connexion, sans compte) : le service répond, HTTPS est actif, l'API refuse l'accès sans session. Sa description contient `operationalConfig` : **le site utilise donc une version concernée** (commit `924fa57` ou suivant). Le tableau de bord et les paramètres y échouent, sauf si la colonne a été ajoutée à la main. Les journaux du serveur, lus par l'API Hostinger, confirment l'erreur `column "operational_config" does not exist`.
 
-Correctif immédiat possible, sans attendre la mise à jour, depuis le dossier du projet sur le VPS et **après une sauvegarde**. Ces deux fichiers ajoutent une colonne et des valeurs par défaut, sans rien effacer :
+Correctif immédiat possible, sans attendre la mise à jour, depuis `/docker/n-market-manager` sur le VPS et **après une sauvegarde**. Ces deux fichiers ajoutent une colonne et des valeurs par défaut, sans rien effacer :
 
 ```bash
-cat drizzle/0007_operational_config.sql drizzle/0008_profitability_decisions.sql | docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+docker compose exec -T app cat drizzle/0007_operational_config.sql drizzle/0008_profitability_decisions.sql | docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
 La mise à jour complète fonctionne ensuite dans les deux cas : elle a été rejouée avec et sans ce correctif. Un test (`tests/unit/migrations.test.ts`) empêche désormais cet oubli.
@@ -44,39 +44,42 @@ La mise à jour complète fonctionne ensuite dans les deux cas : elle a été re
 | Achat d'une machine | Passait en dépense du mois | Immobilisations et amortissements |
 | Période passée modifiable | Chiffres déclarés pouvant changer | Clôture comptable protégée |
 | Restauration incompatible avec la sauvegarde documentée | Sauvegarde inutilisable avec le script fourni | `backup.sh` et `restore.sh` cohérents et essayés |
+| Recherche globale ouverte à tout rôle | Un marketeur retrouvait les clients et factures des autres | Limitée à ses clients et à ses ventes |
 | Image publiée sans attendre les contrôles | Version défectueuse publiable | Publication seulement après réussite des contrôles |
 
 ## 4. État des modules
 
-**Opérationnel** : parcours exécuté par des tests. **Partiel** : utilisable, avec un manque indiqué. **Absent** : non développé.
+**Opérationnel** : parcours exécuté par des tests. **Partiel** : utilisable, avec un manque indiqué.
 
-| Module | État | Manque |
+| Module | État | Limite connue |
 |---|---|---|
-| Tableau de bord | Partiel | Filtres par devise, produit, activité, établissement |
+| Tableau de bord | Opérationnel | Les filtres produit, établissement, activité et devise agissent sur les ventes ; soldes et stocks restent globaux |
 | Clients | Opérationnel | |
-| Devis, commandes, factures, reçus, bons de livraison, avoirs | Partiel | Taxes sur facture, logo et mise en page réglables, préfixe des numéros réglable |
+| Devis, commandes, factures, reçus, bons de livraison, avoirs | Opérationnel | Document commercial interne, non normalisé DGI |
+| Taxes sur facture | Opérationnel | Aucun taux fourni. La taxe payée aux fournisseurs n'est pas suivie séparément |
 | Points de vente | Opérationnel | |
-| Marketeurs et commissions | Partiel | Rapprochement remis, vendu, retourné |
-| Fournisseurs et achats | Partiel | Demande d'achat, rapprochement avec la facture, retour fournisseur |
-| Stocks, lots, FEFO, entrepôts | Partiel | Stock maximum ; achats et production utilisent l'entrepôt principal |
-| Emballages consignés | Opérationnel | Montant de la consigne : décision à prendre |
-| Production, recettes, besoins, qualité | Partiel | États « En attente de matières » et « En contrôle qualité », équipements, maintenance, nettoyage, conversions d'unités |
+| Marketeurs, objectifs et commissions | Opérationnel | |
+| Fournisseurs, demandes d'achat, commandes, retours | Opérationnel | |
+| Stocks, lots, FEFO, entrepôts, unités | Opérationnel | Achats et production utilisent l'entrepôt principal |
+| Emballages et argent des consignes | Opérationnel | Montant de la consigne à fixer |
+| Production, recettes, besoins, qualité, équipements, nettoyage | Opérationnel | |
 | Traçabilité et rappel de lot | Opérationnel | |
 | Finances, transferts, change, clôtures | Opérationnel | |
-| Budget et prévisions à 3, 6, 9 et 12 mois | Absent | |
-| Comptabilité | Partiel | Report du résultat annuel, validation en deux étapes, tableau des flux SYSCOHADA |
-| Immobilisations | Partiel | Vente et mise au rebut |
-| Fiscalité | Partiel | Aucun taux fourni ; estimations à faire confirmer |
-| Formations et accompagnements | Partiel | Certificats |
-| Rapports PDF et Excel | Partiel | Export dédié du bilan et du compte de résultat |
-| Paramétrage guidé, recherche, diagnostic | Opérationnel | |
-| Permissions | Partiel | Valider, annuler et exporter ne sont pas séparés partout |
-| Notifications | Partiel | Centre de réglage, envoi par WhatsApp ou e-mail |
-| Assistant IA | Absent | Fournisseur et budget à choisir |
+| Budget et prévisions à 3, 6, 9 et 12 mois, trois scénarios | Opérationnel | Hypothèses à régler par vous |
+| Comptabilité, validation des écritures, clôture annuelle, flux de trésorerie | Opérationnel | États provisoires, à faire valider par un comptable |
+| Immobilisations, amortissements, vente, mise au rebut | Opérationnel | Durées à confirmer |
+| Fiscalité | Partiel | Aucun calcul d'impôt officiel sans règle validée |
+| Formations, présences, actions, certificats | Opérationnel | |
+| Rapports PDF et Excel | Opérationnel | |
+| Paramétrage guidé, recherche, diagnostic, modèles de documents | Opérationnel | |
+| Permissions | Opérationnel | Lire, exporter, valider et annuler sont des droits séparés (achats, production, finances, comptabilité) |
+| Notifications | Partiel | Dans l'application seulement, ni WhatsApp ni e-mail |
+| Assistant | Partiel | Sept questions types, un lexique et la recherche. Il ne comprend pas les questions libres : un modèle d'IA demande un fournisseur et un budget |
+| Photos et pièces jointes | Absent | Demande un stockage privé. Seules l'adresse web d'une photo de produit et la référence d'un justificatif sont enregistrées |
 
 ## 5. Contrôles exécutés
 
-146 tests automatiques sur PostgreSQL 16 : tous réussis. Contrôle des types, analyse du code (aucune erreur, 18 avertissements) et construction : réussis. Les mêmes contrôles sont décrits dans la CI, mais **n'ont pas encore tourné sur GitHub**.
+247 tests automatiques sur PostgreSQL 16 : tous réussis. Contrôle des types, analyse du code (aucune erreur, 2 avertissements), construction et audit des dépendances de production (aucune vulnérabilité connue) : réussis. Les mêmes contrôles sont décrits dans la CI, mais **n'ont pas encore tourné sur GitHub**.
 
 | # | Scénario demandé | Preuve |
 |---|---|---|
@@ -94,8 +97,9 @@ La mise à jour complète fonctionne ensuite dans les deux cas : elle a été re
 | 18 | Clôture et protection | `clotures-emballages` |
 | 19 | Cohérence USD et CDF | `consolidation` « Devises » |
 | 20 | Historique et corrections | `erp-flow` § 5 et 8, `regles` |
+| — | Budget, taxes, consignes, certificats, exercices, rapports, assistant | `budget-previsions`, `taxes-factures`, `formations-marketeurs-consignes`, `comptabilite-avancee`, `rapports`, `assistant`, `gestion.e2e` |
 
-Essais dans un navigateur, en largeur d'ordinateur et de téléphone : 19 pages sans débordement ni erreur, puis devis, livraison, avoir, emballages, immobilisations et clôtures. Aucun essai sur un téléphone réel.
+Essais dans un navigateur, en largeur d'ordinateur et de téléphone : trois parcours sans débordement ni erreur (ventes, achats, stocks, production, finances ; documents, emballages, clôtures ; logo, alertes, budget, immobilisations, certificats, 35 rapports, assistant, validation par une autre personne). Aucun essai sur un téléphone réel.
 
 Mise à niveau : base remplie par l'ancien code puis migrée, mêmes nombres de lignes et même total des débits avant et après ; migrations relancées sans erreur ; structure identique à une installation neuve.
 
@@ -103,12 +107,13 @@ Sauvegarde : créée, contrôlée, restaurée dans une base d'essai, puis restau
 
 ## 6. Risques restants
 
-- Le dépôt est public, ainsi que la description de l'API (`/api/openapi.json`).
-- Trois vulnérabilités connues dans des dépendances de production (une moyenne, deux élevées, par `exceljs`).
-- Pas de politique CSP. La limitation des tentatives de connexion est en mémoire et se fie à l'adresse transmise par le proxy.
-- Les sauvegardes ne sont ni planifiées ni copiées hors du serveur.
+- Le dépôt est public. La description de l'API demande maintenant une connexion.
+- La politique de contenu (CSP) bloque tout échange avec un autre site, mais autorise les scripts en ligne nécessaires à Next.js.
+- La limitation des tentatives de connexion est en mémoire et se fie à l'adresse transmise par le proxy.
+- L'installateur programme une sauvegarde chaque nuit, sur le même serveur. Aucune copie n'est faite ailleurs.
 - Les paramètres sont communs à toute l'entreprise, alors que chaque coadministrateur a des données séparées.
 - Les paiements en CDF déjà enregistrés gardent leur ancien écart de change.
+- Le rapport de traçabilité demande maintenant le droit « Traçabilité » : un comptable qui l'utilisait doit le recevoir.
 
 ## 7. Décisions du propriétaire
 
@@ -119,11 +124,12 @@ Sauvegarde : créée, contrôlée, restaurée dans une base d'essai, puis restau
 5. Avec le comptable : comptes utilisés par les règles d'imputation, durées d'amortissement, taxes, report du résultat.
 6. Destination des sauvegardes hors du serveur.
 7. Dépôt public ou privé.
+8. Fournisseur et budget pour un assistant capable de comprendre les questions libres.
 
 ## 8. Suite proposée
 
-1. Mettre la version consolidée en préproduction, puis en production selon [`DEPLOY.md`](DEPLOY.md).
-2. Demandes d'achat, états de production, conversions d'unités, équipements et maintenance.
-3. Budget, prévisions et trois scénarios.
-4. Taxes sur facture, report du résultat et flux de trésorerie, après l'avis du comptable.
-5. Certificats, notifications, permissions détaillées, modèles de documents.
+1. Installer la version sur le serveur ([`DEPLOY.md`](DEPLOY.md)), puis ouvrir Administration → Diagnostic.
+2. Régler les décisions de la section 7.
+3. Faire valider par le comptable les comptes, les taxes et les durées d'amortissement.
+4. Essayer une journée de travail réelle sur un téléphone.
+5. Copier les sauvegardes hors du serveur.

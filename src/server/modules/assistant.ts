@@ -28,12 +28,12 @@ const rowsOf = async (tx: Tx, s: SQL) => (await tx.execute(s)).rows as Row[];
 const LAST30 = "Ventes validées des 30 derniers jours, nettes des retours et des taxes, en USD.";
 
 const TOOLS: Tool[] = [
-  { key: "sales", question: "Comment vont mes ventes ?", keywords: "vente ventes chiffre affaires vendu analyser évolution", perms: ["sales.view"], run: async (ctx) => {
+  { key: "sales", question: "Comment vont mes ventes ?", keywords: "vente ventes chiffre affaires vendu analyser évolution", perms: ["sales.view", "reports.view"], run: async (ctx) => {
     const now = await analysis(ctx, back(29), today(), {}), before = await analysis(ctx, back(59), back(30), {}), best = now.byProduct[0];
     return { title: "Vos ventes sur 30 jours", text: now.totals.sales ? `${change(now.totals.revenue, before.totals.revenue)}.` : "Aucune vente validée sur les 30 derniers jours.", source: LAST30, links: [{ label: "Rapport des ventes par jour", href: "/rapports?type=sales_day" }],
       facts: [{ label: "Chiffre d'affaires net", value: usd(now.totals.revenue) }, { label: "30 jours d'avant", value: usd(before.totals.revenue) }, { label: "Nombre de ventes", value: fmtNum(now.totals.sales) }, ...(best ? [{ label: "Produit le plus vendu", value: `${best.name} (${usd(best.revenue)})` }] : [])] };
   } },
-  { key: "profit", question: "Quels produits sont les plus rentables ?", keywords: "rentable rentables rentabilité marge bénéfice gagne produit produits", perms: ["sales.view"], run: async (ctx) => {
+  { key: "profit", question: "Quels produits sont les plus rentables ?", keywords: "rentable rentables rentabilité marge bénéfice gagne produit produits", perms: ["sales.view", "reports.view"], run: async (ctx) => {
     const a = await analysis(ctx, back(89), today(), {}), rows = [...a.byProduct].sort((x, y) => y.margin - x.margin);
     return { title: "Rentabilité par produit sur 90 jours", text: rows.length ? `${rows[0].name} rapporte le plus de marge.` : "Aucune vente sur cette période.", facts: [{ label: "Marge brute totale", value: usd(a.totals.margin) }, { label: "Taux de marge", value: pct(a.totals.marginPct) }],
       columns: ["Produit", "Chiffre d'affaires", "Marge", "Marge %"], rows: rows.slice(0, 10).map((r) => [r.name, usd(r.revenue), usd(r.margin), pct(r.marginPct)]), source: "Marge brute = ventes nettes moins coût des lots vendus, sur les ventes validées. Les charges générales ne sont pas comprises.", links: [{ label: "Rapport par produit", href: "/rapports?type=sales_product" }] };
@@ -61,7 +61,7 @@ const TOOLS: Tool[] = [
   } },
   { key: "anomalies", question: "Y a-t-il des anomalies ?", keywords: "anomalie anomalies problème problèmes erreur erreurs bizarre contrôle vérifier alerte", perms: [], run: async (ctx, tx) => {
     const id = ctx.tenantId, out: string[][] = [], can = (p: string) => ctx.permissions.includes(p);
-    if (can("sales.view")) for (const p of (await analysis(ctx, back(29), today(), {})).byProduct.filter((x) => x.margin < 0)) out.push(["Vente à perte", `${p.name} : marge de ${usd(p.margin)} sur 30 jours`]);
+    if (can("sales.view") && can("reports.view") && seesAllSales(ctx)) for (const p of (await analysis(ctx, back(29), today(), {})).byProduct.filter((x) => x.margin < 0)) out.push(["Vente à perte", `${p.name} : marge de ${usd(p.margin)} sur 30 jours`]);
     if (can("stock.view")) for (const r of await rowsOf(tx, sql`select p.name, l.lot_number, sum(m.qty) as qty, p.unit from stock_movements m join lots l on l.id = m.lot_id join products p on p.id = l.product_id where m.tenant_id = ${id} and l.expiry_date < ${today()}::date group by l.id, p.id having sum(m.qty) > 0 order by p.name limit 10`)) out.push(["Lot périmé en stock", `${r.name}, lot ${r.lot_number} : ${fmtNum(n(r.qty))} ${r.unit}`]);
     if (can("finance.view")) for (const a of (await listAccounts(ctx)).filter((x) => x.balance < 0)) out.push(["Solde négatif", `${a.name} : ${fmtMoney(a.balance, a.currency)}`]);
     if (can("purchases.view")) for (const r of await rowsOf(tx, sql`select number from supplier_invoices where tenant_id = ${id} and match_status = 'disputed' limit 10`)) out.push(["Facture fournisseur en écart", String(r.number)]);
@@ -82,7 +82,9 @@ const GLOSSARY: { term: string; keywords: string; text: string }[] = [
   { term: "Consigne", keywords: "consigne", text: "Somme demandée au client pour une bouteille, puis rendue à son retour. Ce n'est pas une vente." },
 ];
 
-const allowed = (ctx: Ctx, t: Tool) => t.perms.every((p) => ctx.permissions.includes(p));
+/** Un marketeur ne voit que ses propres ventes : les outils qui totalisent celles de l'entreprise lui sont fermés. */
+const seesAllSales = (ctx: Ctx) => ctx.role !== "marketer";
+const allowed = (ctx: Ctx, t: Tool) => t.perms.every((p) => ctx.permissions.includes(p)) && (seesAllSales(ctx) || !t.perms.includes("sales.view"));
 export const suggestions = (ctx: Ctx) => TOOLS.filter((t) => allowed(ctx, t)).map(({ key, question }) => ({ key, question }));
 
 export async function ask(ctx: Ctx, question: string): Promise<Answer> {
