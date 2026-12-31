@@ -151,7 +151,7 @@ export async function invoicePdf(ctx: Ctx, saleId: string): Promise<Buffer> {
   table(doc, [{ label: "Désignation (lots)", w: 5 }, { label: "Qté", w: 1, align: "right" }, { label: "Prix unit.", w: 1.4, align: "right" }, { label: "Remise", w: 1.2, align: "right" }, { label: "Total", w: 1.5, align: "right" }],
     (d.items as Record<string, unknown>[]).map((it) => {
       const lots = (it.lots as { lotNumber: string }[]).map((l) => l.lotNumber).join(", ");
-      return [`${it.product_name}${lots ? `\nLot(s) : ${lots}` : ""}`, `${fmtNum(it.qty as string)} ${it.unit}`, money(it.unit_price, cur), money(it.discount, cur), money(it.line_total, cur)];
+      return [`${it.product_name}${lots ? `\nLot(s) : ${lots}` : ""}`, `${fmtNum(it.qty as string)} ${it.unit}${it.entered_unit ? `\n(${fmtNum(it.entered_qty as string)} ${it.entered_unit})` : ""}`, money(it.unit_price, cur), money(it.discount, cur), money(it.line_total, cur)];
     }));
   doc.moveDown(0.8);
   const kv = (k: string, v: string, bold = false) => { doc.font(bold ? "Helvetica-Bold" : "Helvetica").fontSize(9).text(clean(`${k} : ${v}`), { align: "right" }); };

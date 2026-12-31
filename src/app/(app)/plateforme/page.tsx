@@ -6,7 +6,7 @@ import { api, useApi, useToast, useUser } from "@/lib/client";
 import { Badge, Button, DataTable, FormModal, PageHeader } from "@/components/ui";
 import { fmtDate } from "@/lib/format";
 
-type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type R = Record<string, any>;  
 export default function PlatformPage() {
   const me = useUser(); const toast = useToast();
   const { data, loading, reload } = useApi<R[]>(me.role === "super_admin" ? "/platform/tenants" : null);

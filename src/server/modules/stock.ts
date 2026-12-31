@@ -135,7 +135,7 @@ export async function moveBetween(tx: Tx, ctx: Ctx, p: {
 export async function stockLevels(ctx: Ctx, q: { kind?: string; search?: string }) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
-      select p.id, p.name, p.sku, p.kind, p.unit, p.min_stock, p.sale_price, p.rotation,
+      select p.id, p.name, p.sku, p.kind, p.unit, p.min_stock, p.max_stock, p.sale_price, p.rotation,
         coalesce(sum(m.qty) filter (where loc.type = 'warehouse'), 0) as warehouse_qty,
         coalesce(sum(m.qty) filter (where loc.type = 'pos'), 0) as pos_qty,
         coalesce(sum(m.qty), 0) as total_qty,
@@ -148,8 +148,9 @@ export async function stockLevels(ctx: Ctx, q: { kind?: string; search?: string 
         and (${q.search ?? null}::text is null or p.name ilike ${"%" + (q.search ?? "") + "%"} or p.sku ilike ${"%" + (q.search ?? "") + "%"})
       group by p.id order by p.name`);
     return (r.rows as Record<string, string>[]).map((x) => ({
-      id: x.id, name: x.name, sku: x.sku, kind: x.kind, unit: x.unit, minStock: num(x.min_stock), salePrice: num(x.sale_price),
+      id: x.id, name: x.name, sku: x.sku, kind: x.kind, unit: x.unit, minStock: num(x.min_stock), maxStock: num(x.max_stock), salePrice: num(x.sale_price),
       warehouseQty: num(x.warehouse_qty), posQty: num(x.pos_qty), totalQty: num(x.total_qty), value: round2(num(x.value)),
+      over: num(x.max_stock) > 0 && num(x.total_qty) > num(x.max_stock),
       alert: num(x.min_stock) > 0 && num(x.warehouse_qty) + num(x.pos_qty) <= num(x.min_stock),
     }));
   });

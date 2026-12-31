@@ -5,7 +5,7 @@ import { qstr, useApi, useCan } from "@/lib/client";
 import { Button, Card, DataTable, DateRange, ErrorBox, PageHeader, Select, Spinner } from "@/components/ui";
 import { fmtDate, fmtMoney, fmtNum, KIND_LABELS, MOVEMENT_LABELS, STATUS_LABELS, todayKinshasa } from "@/lib/format";
 
-type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type R = Record<string, any>;  
 const TYPES: [string, string][] = [["summary", "Synthèse (jour / semaine / mois / année)"], ["sales", "Ventes"], ["purchases", "Achats"], ["stock", "Stocks"], ["production", "Production"], ["losses", "Pertes"], ["finance", "Finances"], ["customers", "Clients"], ["suppliers", "Fournisseurs"], ["pos", "Points de vente"], ["traceability", "Traçabilité"], ["training", "Formations"]];
 const addDays = (d: string, n: number) => { const x = new Date(d + "T00:00:00Z"); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 

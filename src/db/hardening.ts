@@ -55,7 +55,7 @@ BEGIN
 END; $f$ LANGUAGE plpgsql;
 
 DO $$ DECLARE t text; BEGIN
-  FOREACH t IN ARRAY ARRAY['stock_movements','fin_transactions','journal_entries','journal_lines','audit_logs','tax_rule_versions','tax_payments','recipe_versions','asset_depreciations','packaging_movements'] LOOP
+  FOREACH t IN ARRAY ARRAY['stock_movements','fin_transactions','journal_entries','journal_lines','audit_logs','tax_rule_versions','tax_payments','recipe_versions','asset_depreciations','packaging_movements','supplier_returns','supplier_return_items','equipment_logs'] LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS nm_immutable ON %I', t);
     EXECUTE format('CREATE TRIGGER nm_immutable BEFORE UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION nm_forbid_mutation()', t);
   END LOOP;

@@ -51,7 +51,7 @@ export async function packagingOverview(ctx: Ctx) {
         coalesce(m.purchased, 0) as purchased, coalesce(m.available, 0) as available, coalesce(m.consumed, 0) as consumed, coalesce(m.lost, 0) as lost,
         coalesce((select sum((item->>'qty')::numeric * o.planned_qty / nullif((o.recipe_snapshot->>'outputQty')::numeric, 0))
           from productions o cross join lateral jsonb_array_elements(o.recipe_snapshot->'items') item
-          where o.tenant_id = p.tenant_id and o.status in ('planned', 'in_progress') and item->>'productId' = p.id::text), 0) as assigned
+          where o.tenant_id = p.tenant_id and o.status in ('planned', 'waiting_materials', 'in_progress') and item->>'productId' = p.id::text), 0) as assigned
       from products p left join (
         select product_id, sum(qty) filter (where type = 'receipt') as purchased, sum(qty) as available,
           -sum(qty) filter (where type = 'production_out') as consumed, -sum(qty) filter (where type = 'loss') as lost

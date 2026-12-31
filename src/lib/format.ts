@@ -43,7 +43,8 @@ export function shiftIsoDate(value: string, days: number): string {
 
 export const STATUS_LABELS: Record<string, string> = {
   quote: "Devis", order: "Commande en attente", validated: "Validée", cancelled: "Annulée",
-  planned: "Planifiée", in_progress: "En cours", completed: "Terminée", controlled: "Contrôlée", rejected: "Rejetée",
+  draft: "Brouillon", waiting_materials: "En attente de matières", quality_control: "En contrôle qualité", to_approve: "À valider", disputed: "Écart à valider", matched: "Conforme",
+  planned: "Planifiée", in_progress: "En cours", completed: "Terminée", controlled: "Validée", rejected: "Rejetée",
   ordered: "Commandé", partially_received: "Partiellement reçu", received: "Reçu",
   unpaid: "Impayée", partial: "Partielle", paid: "Payée",
   approved: "Approuvé", pending: "En attente de contrôle", quarantine: "Quarantaine",
@@ -54,7 +55,7 @@ export const KIND_LABELS: Record<string, string> = {
 };
 export const CUSTOMER_TYPE_LABELS: Record<string, string> = { individual: "Particulier", company: "Entreprise", partner: "Partenaire", reseller: "Revendeur", other: "Autre" };
 export const MOVEMENT_LABELS: Record<string, string> = {
-  receipt: "Réception", production_in: "Entrée production", production_out: "Consommation production",
+  receipt: "Réception", supplier_return: "Retour au fournisseur", production_in: "Entrée production", production_out: "Consommation production",
   sale: "Vente", sale_cancel: "Annulation vente", sale_return: "Retour client", transfer_in: "Transfert (entrée)",
   transfer_out: "Transfert (sortie)", adjustment: "Ajustement", opening: "Stock initial", loss: "Perte", inventory: "Inventaire", packaging_return: "Retour d'emballages",
   delivery_in: "Livraison PDV (entrée)", delivery_out: "Livraison PDV (sortie)",

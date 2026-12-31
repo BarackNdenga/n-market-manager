@@ -7,7 +7,7 @@ import { api, qstr, useApi, useCan, useToast } from "@/lib/client";
 import { Badge, Button, Card, DataTable, FormModal, PageHeader, Select, StatusBadge, Tabs, Modal, ErrorBox, Field, inputCls } from "@/components/ui";
 import { fmtDate, fmtMoney, fmtNum, KIND_LABELS, MOVEMENT_LABELS } from "@/lib/format";
 
-type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type R = Record<string, any>;  
 
 export default function StockPage() {
   const can = useCan(); const toast = useToast();
@@ -40,8 +40,8 @@ export default function StockPage() {
       {tab === "levels" && <DataTable<R> loading={levels.loading} rows={levels.data} searchKeys={["name", "sku"]} toolbar={<Select value={kind} onChange={setKind} placeholder="Tous les types" options={Object.entries(KIND_LABELS).map(([value, label]) => ({ value, label }))} />} columns={[
         { key: "name", label: "Produit", render: (r) => <div><div className="font-medium text-navy-900">{r.name}</div><div className="text-xs text-slate-500">{r.sku} · {KIND_LABELS[r.kind]}</div></div> },
         { key: "warehouseQty", label: "Entrepôt", align: "right", render: (r) => fmtNum(r.warehouseQty) }, { key: "posQty", label: "Points de vente", align: "right", render: (r) => fmtNum(r.posQty), hideOnMobile: true },
-        { key: "totalQty", label: "Total", align: "right", render: (r) => <b>{fmtNum(r.totalQty)} {r.unit}</b> }, { key: "minStock", label: "Seuil", align: "right", render: (r) => fmtNum(r.minStock), hideOnMobile: true },
-        { key: "value", label: "Valeur", align: "right", render: (r) => fmtMoney(r.value) }, { key: "alert", label: "État", render: (r) => r.alert ? <Badge tone="red">Stock bas</Badge> : <Badge tone="green">OK</Badge> }]} />}
+        { key: "totalQty", label: "Total", align: "right", render: (r) => <b>{fmtNum(r.totalQty)} {r.unit}</b> }, { key: "minStock", label: "Min / max", align: "right", render: (r) => `${fmtNum(r.minStock)} / ${r.maxStock > 0 ? fmtNum(r.maxStock) : "—"}`, hideOnMobile: true },
+        { key: "value", label: "Valeur", align: "right", render: (r) => fmtMoney(r.value) }, { key: "alert", label: "État", render: (r) => r.alert ? <Badge tone="red">Stock bas</Badge> : r.over ? <Badge tone="amber">Au-dessus du maximum</Badge> : <Badge tone="green">OK</Badge> }]} />}
       {tab === "lots" && <DataTable<R> loading={lots.loading} rows={lots.data} searchKeys={["lotNumber", "productName", "supplierLotRef"]} columns={[
         { key: "lotNumber", label: "Lot", render: (r) => <Link className="font-medium text-navy-800 hover:underline" href={`/tracabilite/${r.id}`}>{r.lotNumber}</Link> }, { key: "productName", label: "Produit" },
         { key: "kind", label: "Origine", render: (r) => ({ supplier: "Fournisseur", production: "Production", adjustment: "Ajustement" } as R)[r.kind], hideOnMobile: true }, { key: "supplierLotRef", label: "Lot fournisseur", hideOnMobile: true },

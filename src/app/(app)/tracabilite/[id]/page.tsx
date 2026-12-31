@@ -6,7 +6,7 @@ import { api, useApi, useCan, useToast } from "@/lib/client";
 import { Badge, Button, Card, DataTable, Dl, ErrorBox, FormModal, Kpi, Modal, PageHeader, Spinner, StatusBadge } from "@/components/ui";
 import { fmtDate, fmtNum } from "@/lib/format";
 
-type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type R = Record<string, any>;  
 export default function LotTrace({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const { data, error, reload } = useApi<R>(`/traceability/lots/${id}`);

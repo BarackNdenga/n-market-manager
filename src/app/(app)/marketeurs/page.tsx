@@ -5,7 +5,7 @@ import { api, useApi, useCan, useToast } from "@/lib/client";
 import { Button, ConfirmDialog, DataTable, FormModal, Kpi, PageHeader, StatusBadge, type FieldDef } from "@/components/ui";
 import { fmtDate, fmtMoney, fmtNum } from "@/lib/format";
 
-type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type R = Record<string, any>;  
 
 const RULE_FIELDS: FieldDef[] = [
   { name: "commissionType", label: "Méthode de commission", type: "select", options: [{ value: "percentage", label: "% sur montants encaissés" }, { value: "fixed_unit", label: "Montant fixe par unité" }, { value: "base_price_gap", label: "Écart avec prix de base" }], help: "Vide = réglage par défaut de l'entreprise" },

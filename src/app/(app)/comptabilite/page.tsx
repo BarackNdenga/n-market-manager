@@ -5,7 +5,7 @@ import { api, qstr, useApi, useCan, useToast } from "@/lib/client";
 import { Badge, Button, Card, DataTable, DateRange, ErrorBox, Field, FormModal, Kpi, Modal, PageHeader, Select, Tabs, inputCls } from "@/components/ui";
 import { fmtDate, fmtMoney, todayKinshasa } from "@/lib/format";
 
-type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type R = Record<string, any>;  
 const Disc = ({ t }: { t?: string }) => <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">{t ?? "Document provisoire : non officiellement conforme au SYSCOHADA tant qu'il n'a pas été validé par un professionnel comptable agréé."}</div>;
 
 export default function AccountingPage() {

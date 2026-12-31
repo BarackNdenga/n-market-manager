@@ -27,7 +27,7 @@ describe("Catalogue des paramètres guidés", () => {
   });
   it("ne propose aucun paramètre sans effet", () => {
     const keys = SETTINGS.map((s) => s.key).join(" ");
-    for (const dead of ["costMethod", "priceRounding", "taxes", "units", "threeWay", "purchaseCategories", "initialLocations", "indirectCost", "marginBasis", "monthlyBudgets"]) expect(keys).not.toContain(dead);
+    for (const dead of ["costMethod", "priceRounding", "taxes", "units", "purchaseCategories", "initialLocations", "indirectCost", "marginBasis", "monthlyBudgets"]) expect(keys).not.toContain(dead);
   });
 });
 

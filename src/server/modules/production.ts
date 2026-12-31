@@ -3,12 +3,14 @@
  * génération du lot, contrôle qualité. Une production rejetée n'est jamais commercialisable.
  */
 import { z } from "zod";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { withTenant, type Tx } from "@/server/db/tx";
-import { lots, productionConsumptions, productions, products, qualityChecks, qualitySpecs, recipeItems, recipes, recipeVersions, users, type RecipeSnapshot } from "@/db/schema";
+import { equipment, locations, lots, productionConsumptions, productions, products, qualityChecks, qualitySpecs, recipeItems, recipes, recipeVersions, users, type RecipeSnapshot } from "@/db/schema";
 import { audit, badRequest, claimIdempotency, conflict, lockProducts, nextNumber, notFound, num, round2, round3, setIdempotencyResult, today, type Ctx } from "@/server/lib/core";
 import { computeProductionCost, marginRatePct, requiredPrice, unitMargin, yieldPct } from "@/lib/cost-engine";
 import { postEntry, stockAccount } from "./accounting";
+import { lockEquipment, requireReady } from "./equipment";
+import { toBaseUnits } from "./units";
 import { allocate, createLot, getMainLocation, recordMovement } from "./stock";
 
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -16,7 +18,7 @@ const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 // ───────────── Recettes ─────────────
 export const recipeSchema = z.object({
   name: z.string().trim().min(2), productId: z.string().uuid(), outputQty: z.number().positive(), instructions: z.string().nullish(),
-  items: z.array(z.object({ productId: z.string().uuid(), qty: z.number().positive() })).min(1, "Une recette contient au moins un ingrédient"),
+  items: z.array(z.object({ productId: z.string().uuid(), qty: z.number().positive(), unit: z.string().nullish() })).min(1, "Une recette contient au moins un ingrédient"),
 });
 export const recipePatchSchema = recipeSchema.partial().extend({ active: z.boolean().optional() });
 
@@ -49,7 +51,7 @@ export async function createRecipe(ctx: Ctx, i: z.infer<typeof recipeSchema>) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     await checkRecipeProducts(tx, ctx.tenantId, i.productId, i.items);
     const [r] = await tx.insert(recipes).values({ tenantId: ctx.tenantId, name: i.name, productId: i.productId, outputQty: String(i.outputQty), instructions: i.instructions ?? null }).returning();
-    await tx.insert(recipeItems).values(i.items.map((x) => ({ tenantId: ctx.tenantId, recipeId: r.id, productId: x.productId, qty: String(x.qty) })));
+    await tx.insert(recipeItems).values((await toBaseUnits(tx, ctx.tenantId, i.items)).map((x) => ({ tenantId: ctx.tenantId, recipeId: r.id, productId: x.productId, qty: String(x.qty) })));
     await saveRecipeVersion(tx, ctx, r);
     await audit(tx, ctx, "create", "recipe", r.id);
     return r;
@@ -74,7 +76,7 @@ export async function updateRecipe(ctx: Ctx, id: string, i: z.infer<typeof recip
       : await tx.select().from(recipes).where(and(eq(recipes.id, id), eq(recipes.tenantId, ctx.tenantId)));
     if (i.items) {
       await tx.delete(recipeItems).where(eq(recipeItems.recipeId, id));
-      await tx.insert(recipeItems).values(i.items.map((x) => ({ tenantId: ctx.tenantId, recipeId: id, productId: x.productId, qty: String(x.qty) })));
+      await tx.insert(recipeItems).values((await toBaseUnits(tx, ctx.tenantId, i.items)).map((x) => ({ tenantId: ctx.tenantId, recipeId: id, productId: x.productId, qty: String(x.qty) })));
     }
     if (newVersion) await saveRecipeVersion(tx, ctx, r);
     await audit(tx, ctx, "update", "recipe", id, { version: r.version });
@@ -95,11 +97,17 @@ export async function listRecipes(ctx: Ctx, all = false) {
 // ───────────── Ordres de production ─────────────
 export const productionSchema = z.object({
   recipeId: z.string().uuid(), plannedQty: z.number().positive(), plannedDate: dateStr.optional(), responsibleId: z.string().uuid().optional(), notes: z.string().nullish(),
+  draft: z.boolean().optional(), locationId: z.string().uuid().nullish(), equipmentIds: z.array(z.string().uuid()).optional(),
 });
+async function checkPlace(tx: Tx, tenantId: string, locationId?: string | null, equipmentIds?: string[]) {
+  if (locationId && !(await tx.select({ id: locations.id }).from(locations).where(and(eq(locations.id, locationId), eq(locations.tenantId, tenantId), eq(locations.type, "warehouse")))).length) throw notFound("Entrepôt introuvable");
+  if (equipmentIds?.length) await lockEquipment(tx, tenantId, equipmentIds);
+}
 export async function createProduction(ctx: Ctx, i: z.infer<typeof productionSchema>) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [rec] = await tx.select().from(recipes).where(and(eq(recipes.id, i.recipeId), eq(recipes.tenantId, ctx.tenantId)));
     if (!rec || !rec.active) throw notFound("Recette introuvable ou inactive");
+    await checkPlace(tx, ctx.tenantId, i.locationId, i.equipmentIds);
     let responsibleName = ctx.userName;
     let responsibleId = ctx.userId;
     if (i.responsibleId) {
@@ -110,10 +118,43 @@ export async function createProduction(ctx: Ctx, i: z.infer<typeof productionSch
     const number = await nextNumber(tx, ctx.tenantId, "production", "PRD");
     const [p] = await tx.insert(productions).values({
       tenantId: ctx.tenantId, number, recipeId: rec.id, recipeVersion: rec.version, recipeSnapshot: await currentSnapshot(tx, rec), productId: rec.productId, plannedDate: i.plannedDate ?? today(), responsibleId, responsibleName,
-      plannedQty: String(i.plannedQty), notes: i.notes ?? null, createdBy: ctx.userId,
+      status: i.draft ? "draft" : "planned", locationId: i.locationId ?? null, equipmentIds: i.equipmentIds ?? [], plannedQty: String(i.plannedQty), notes: i.notes ?? null, createdBy: ctx.userId,
     }).returning();
     await audit(tx, ctx, "create", "production", p.id, { number });
     return p;
+  });
+}
+
+const NOT_STARTED = ["draft", "planned", "waiting_materials"];
+export const productionPatchSchema = z.object({
+  plannedQty: z.number().positive().optional(), plannedDate: dateStr.optional(), notes: z.string().nullish(), locationId: z.string().uuid().nullish(), equipmentIds: z.array(z.string().uuid()).optional(),
+});
+async function lockProduction(tx: Tx, ctx: Ctx, id: string) {
+  const [p] = await tx.select().from(productions).where(and(eq(productions.id, id), eq(productions.tenantId, ctx.tenantId))).for("update");
+  if (!p) throw notFound("Production introuvable");
+  return p;
+}
+export async function updateProduction(ctx: Ctx, id: string, i: z.infer<typeof productionPatchSchema>) {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const p = await lockProduction(tx, ctx, id);
+    if (!NOT_STARTED.includes(p.status)) throw conflict("Une production démarrée ne peut plus être modifiée.");
+    await checkPlace(tx, ctx.tenantId, i.locationId, i.equipmentIds);
+    const patch = Object.fromEntries(Object.entries({ ...i, plannedQty: i.plannedQty == null ? undefined : String(i.plannedQty) }).filter(([, v]) => v !== undefined));
+    if (!Object.keys(patch).length) throw badRequest("Aucune modification.");
+    const [r] = await tx.update(productions).set(patch).where(eq(productions.id, id)).returning();
+    await audit(tx, ctx, "update", "production", id, i);
+    return r;
+  });
+}
+/** Étapes sans effet sur le stock : brouillon → planifiée, terminée → en contrôle qualité. */
+export async function moveProduction(ctx: Ctx, id: string, step: "plan" | "control") {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const p = await lockProduction(tx, ctx, id);
+    const [from, to] = step === "plan" ? ["draft", "planned"] : ["completed", "quality_control"];
+    if (p.status !== from) throw conflict(step === "plan" ? "Seul un brouillon peut être planifié." : "Seule une production terminée peut passer en contrôle qualité.");
+    await tx.update(productions).set({ status: to }).where(eq(productions.id, id));
+    await audit(tx, ctx, step, "production", id);
+    return { status: to };
   });
 }
 
@@ -123,10 +164,17 @@ async function orderRecipe(tx: Tx, p: typeof productions.$inferSelect): Promise<
   const [rec] = await tx.select().from(recipes).where(eq(recipes.id, p.recipeId));
   return currentSnapshot(tx, rec);
 }
-async function needsFor(tx: Tx, ctx: Ctx, p: typeof productions.$inferSelect) {
+/** Entrepôt où l'on prend les matières et où entre le produit fini. */
+async function placeOf(tx: Tx, ctx: Ctx, p: { locationId: string | null }) {
+  if (!p.locationId) return getMainLocation(tx, ctx.tenantId);
+  const [l] = await tx.select().from(locations).where(and(eq(locations.id, p.locationId), eq(locations.tenantId, ctx.tenantId)));
+  if (!l) throw notFound("Entrepôt introuvable");
+  return l;
+}
+export async function needsFor(tx: Tx, ctx: Ctx, p: typeof productions.$inferSelect) {
   const recipe = await orderRecipe(tx, p);
   const factor = num(p.plannedQty) / num(recipe.outputQty);
-  const location = await getMainLocation(tx, ctx.tenantId);
+  const location = await placeOf(tx, ctx, p);
   const ids = recipe.items.map((x) => x.productId);
   const stock = ids.length ? (await tx.execute(sql`
     select p.id, p.purchase_price, coalesce((select sum(m.qty) from stock_movements m join lots l on l.id = m.lot_id
@@ -154,7 +202,7 @@ export async function cancelProduction(ctx: Ctx, id: string, reason: string) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [p] = await tx.select().from(productions).where(and(eq(productions.id, id), eq(productions.tenantId, ctx.tenantId))).for("update");
     if (!p) throw notFound("Production introuvable");
-    if (!["planned", "in_progress"].includes(p.status)) throw conflict("Seule une production planifiée ou en cours peut être annulée.");
+    if (![...NOT_STARTED, "in_progress"].includes(p.status)) throw conflict("Seule une production non terminée peut être annulée.");
     await tx.update(productions).set({ status: "cancelled", notes: `${p.notes ?? ""}\nAnnulée : ${reason}`.trim() }).where(eq(productions.id, id));
     await audit(tx, ctx, "cancel", "production", id, { reason });
     return { ok: true };
@@ -166,7 +214,9 @@ export async function startProduction(ctx: Ctx, id: string, i: z.infer<typeof st
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [p] = await tx.select().from(productions).where(and(eq(productions.id, id), eq(productions.tenantId, ctx.tenantId))).for("update");
     if (!p) throw notFound("Production introuvable");
-    if (p.status !== "planned") throw conflict("Seule une production planifiée peut être démarrée.");
+    if (p.status === "draft") throw conflict("Cette production est un brouillon : planifiez-la d'abord.");
+    if (!["planned", "waiting_materials"].includes(p.status)) throw conflict("Seule une production planifiée peut être démarrée.");
+    await requireReady(tx, ctx.tenantId, p.equipmentIds);
     const missing = (await needsFor(tx, ctx, p)).lines.filter((l) => l.missing > 0);
     if (missing.length) throw badRequest(`Stock insuffisant pour démarrer : ${missing.map((l) => `${l.name} (manque ${l.missing} ${l.unit})`).join(", ")}.`);
     await tx.update(productions).set({ status: "in_progress", params: i.params }).where(eq(productions.id, id));
@@ -191,15 +241,18 @@ export async function completeProduction(ctx: Ctx, id: string, i: z.infer<typeof
     if (idem.replay) return { replay: true, lotId: idem.resultId };
     const [prod] = await tx.select().from(productions).where(and(eq(productions.id, id), eq(productions.tenantId, ctx.tenantId))).for("update");
     if (!prod) throw notFound("Production introuvable");
-    if (!["planned", "in_progress"].includes(prod.status)) throw conflict("Cette production a déjà été validée (double validation refusée).");
+    if (prod.status === "draft") throw conflict("Cette production est un brouillon : planifiez-la d'abord.");
+    if (!["planned", "waiting_materials", "in_progress"].includes(prod.status)) throw conflict("Cette production a déjà été validée (double validation refusée).");
     const rec = await orderRecipe(tx, prod);
     const factor = num(prod.plannedQty) / num(rec.outputQty);
     const consumptions = i.consumptions ?? rec.items.map((x) => ({ productId: x.productId, qty: round3(num(x.qty) * factor) }));
     if (!consumptions.length) throw badRequest("Aucune matière à consommer.");
     const out = await tx.select().from(products).where(eq(products.id, prod.productId)).then((r) => r[0]);
     await lockProducts(tx, ctx.tenantId, [...consumptions.map((c) => c.productId), prod.productId]);
-    const location = await getMainLocation(tx, ctx.tenantId);
+    const location = await placeOf(tx, ctx, prod);
     const date = i.date ?? today();
+    if (prod.status !== "in_progress") await requireReady(tx, ctx.tenantId, prod.equipmentIds);
+    if (prod.equipmentIds.length) await tx.update(equipment).set({ needsCleaning: true }).where(and(eq(equipment.tenantId, ctx.tenantId), eq(equipment.cleaningRequired, true), inArray(equipment.id, prod.equipmentIds)));
 
     // 1-2. Vérification de disponibilité + déduction des consommations (FEFO, lots approuvés et non périmés)
     let materials = 0, packaging = 0;
@@ -266,7 +319,7 @@ export async function controlProduction(ctx: Ctx, id: string, i: z.infer<typeof 
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [prod] = await tx.select().from(productions).where(and(eq(productions.id, id), eq(productions.tenantId, ctx.tenantId))).for("update");
     if (!prod) throw notFound("Production introuvable");
-    if (prod.status !== "completed") throw conflict("Seule une production terminée (non encore contrôlée) peut être contrôlée.");
+    if (!["completed", "quality_control"].includes(prod.status)) throw conflict("Seule une production terminée (non encore contrôlée) peut être contrôlée.");
     const evaluated = i.checks.map((c) => {
       let pass: boolean;
       if (c.valueNum != null && (c.minValue != null || c.maxValue != null)) pass = (c.minValue == null || c.valueNum >= c.minValue) && (c.maxValue == null || c.valueNum <= c.maxValue);
@@ -313,12 +366,23 @@ export async function getProduction(ctx: Ctx, id: string) {
     const [rec] = await tx.select().from(recipes).where(eq(recipes.id, p.recipeId));
     const applied = await orderRecipe(tx, p);
     const cons = await tx.execute(sql`
-      select c.qty, c.unit_cost, pr.name as product_name, pr.unit, l.lot_number, l.supplier_lot_ref, l.expiry_date, s.name as supplier_name
+      select c.product_id, c.qty, c.unit_cost, pr.name as product_name, pr.unit, l.lot_number, l.supplier_lot_ref, l.expiry_date, s.name as supplier_name
       from production_consumptions c join products pr on pr.id = c.product_id join lots l on l.id = c.lot_id left join suppliers s on s.id = l.supplier_id
       where c.production_id = ${id} order by pr.name`);
     const checks = await tx.select().from(qualityChecks).where(eq(qualityChecks.productionId, id)).orderBy(desc(qualityChecks.checkedAt));
     const specs = await tx.select().from(qualitySpecs).where(and(eq(qualitySpecs.tenantId, ctx.tenantId), eq(qualitySpecs.active, true)));
-    return { production: p, product: prod, recipe: rec, recipeItems: applied.items, consumptions: cons.rows, checks, specs: specs.filter((s) => !s.productId || s.productId === p.productId) };
+    // Prévu (recette × quantité planifiée) contre réel, matière par matière.
+    const factor = num(p.plannedQty) / num(applied.outputQty), used = cons.rows as Record<string, string>[];
+    const variance = !used.length ? [] : [...new Set([...applied.items.map((x) => x.productId), ...used.map((c) => c.product_id)])].map((productId) => {
+      const item = applied.items.find((x) => x.productId === productId), mine = used.filter((c) => c.product_id === productId);
+      const expected = round3(num(item?.qty) * factor), actual = round3(mine.reduce((s, c) => s + num(c.qty), 0));
+      const cost = mine.reduce((s, c) => s + num(c.qty) * num(c.unit_cost), 0);
+      return { productId, name: item?.name ?? mine[0].product_name, unit: item?.unit ?? mine[0].unit, expected, actual, diff: round3(actual - expected), diffValue: actual > 0 ? round2((cost / actual) * (actual - expected)) : 0 };
+    });
+    const machines = p.equipmentIds.length ? await tx.select({ id: equipment.id, name: equipment.name }).from(equipment).where(and(eq(equipment.tenantId, ctx.tenantId), inArray(equipment.id, p.equipmentIds))) : [];
+    const place = await placeOf(tx, ctx, p);
+    const request = (await tx.execute(sql`select number, status from purchase_requests where production_id = ${id} order by created_at desc limit 1`)).rows[0] ?? null;
+    return { variance, equipment: machines, location: { id: place.id, name: place.name }, purchaseRequest: request, production: p, product: prod, recipe: rec, recipeItems: applied.items, consumptions: cons.rows, checks, specs: specs.filter((s) => !s.productId || s.productId === p.productId) };
   });
 }
 
@@ -354,13 +418,13 @@ export async function costingOverview(ctx: Ctx) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
       select p.id, p.name, p.unit, p.sale_price, p.cost_price, p.target_margin_pct,
-        coalesce(sum(pr.total_cost) filter (where pr.status in ('completed','controlled')), 0) as total_cost,
-        coalesce(sum(pr.sellable_qty) filter (where pr.status in ('completed','controlled')), 0) as sellable,
-        coalesce(sum(pr.material_cost + pr.packaging_cost) filter (where pr.status in ('completed','controlled')), 0) as mat_cost,
-        coalesce(sum(pr.labor_cost) filter (where pr.status in ('completed','controlled')), 0) as labor,
-        coalesce(sum(pr.electricity_cost + pr.water_cost + pr.transport_cost + pr.maintenance_cost + pr.other_cost) filter (where pr.status in ('completed','controlled')), 0) as direct,
-        coalesce(sum(pr.indirect_cost) filter (where pr.status in ('completed','controlled')), 0) as indirect,
-        count(pr.id) filter (where pr.status in ('completed','controlled'))::int as batches
+        coalesce(sum(pr.total_cost) filter (where pr.status in ('completed','quality_control','controlled')), 0) as total_cost,
+        coalesce(sum(pr.sellable_qty) filter (where pr.status in ('completed','quality_control','controlled')), 0) as sellable,
+        coalesce(sum(pr.material_cost + pr.packaging_cost) filter (where pr.status in ('completed','quality_control','controlled')), 0) as mat_cost,
+        coalesce(sum(pr.labor_cost) filter (where pr.status in ('completed','quality_control','controlled')), 0) as labor,
+        coalesce(sum(pr.electricity_cost + pr.water_cost + pr.transport_cost + pr.maintenance_cost + pr.other_cost) filter (where pr.status in ('completed','quality_control','controlled')), 0) as direct,
+        coalesce(sum(pr.indirect_cost) filter (where pr.status in ('completed','quality_control','controlled')), 0) as indirect,
+        count(pr.id) filter (where pr.status in ('completed','quality_control','controlled'))::int as batches
       from products p left join productions pr on pr.product_id = p.id
       where p.tenant_id = ${ctx.tenantId} and p.kind in ('finished','semi_finished') and p.active group by p.id order by p.name`);
     return (r.rows as Record<string, string>[]).map((x) => {

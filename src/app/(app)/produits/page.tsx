@@ -1,11 +1,12 @@
 "use client";
 import { useState } from "react";
-import { Plus, Pencil, Power } from "lucide-react";
+import { Plus, Pencil, Power, Scale } from "lucide-react";
 import { api, useApi, useCan, useToast } from "@/lib/client";
 import { Badge, Button, ConfirmDialog, DataTable, FormModal, PageHeader, Select, type FieldDef } from "@/components/ui";
+import { UnitsModal, type UnitDef } from "@/components/units";
 import { fmtMoney, fmtNum, KIND_LABELS } from "@/lib/format";
 
-type P = { id: string; name: string; sku: string; category: string | null; kind: string; unit: string; packaging: string | null; purchasePrice: number; costPrice: number; salePrice: number; minStock: number; stockQty: number; active: boolean;
+type P = { id: string; name: string; sku: string; category: string | null; kind: string; unit: string; packaging: string | null; purchasePrice: number; costPrice: number; salePrice: number; minStock: number; maxStock: number; units: UnitDef[]; stockQty: number; active: boolean;
   shelfLifeDays: number | null; shelfLifeValidatedBy: string | null; shelfLifeValidatedAt: string | null; storageConditions: string | null; rotation: string; targetMarginPct: number | null; description: string | null; photoUrl: string | null } & Record<string, unknown>;
 
 const fields: FieldDef[] = [
@@ -13,12 +14,13 @@ const fields: FieldDef[] = [
   { name: "sku", label: "Code SKU", required: true, help: "Unique par entreprise" },
   { name: "kind", label: "Type", type: "select", required: true, options: Object.entries(KIND_LABELS).map(([value, label]) => ({ value, label })) },
   { name: "category", label: "Catégorie" },
-  { name: "unit", label: "Unité (kg, L, pot, carton…)", required: true },
+  { name: "unit", label: "Unité de base du stock (kg, L, pot…)", required: true },
   { name: "packaging", label: "Conditionnement", placeholder: "ex. pot de 250 g" },
   { name: "purchasePrice", label: "Prix d'achat (USD)", type: "number" },
   { name: "costPrice", label: "Coût de revient (USD)", type: "number", help: "Mis à jour automatiquement par la production" },
   { name: "salePrice", label: "Prix de vente (USD)", type: "number" },
   { name: "minStock", label: "Seuil minimum de stock", type: "number" },
+  { name: "maxStock", label: "Stock maximum", type: "number", help: "0 = pas de maximum" },
   { name: "returnableSince", label: "Emballage consigné suivi depuis le", type: "date", help: "Emballages seulement : les ventes à partir de cette date comptent les bouteilles à récupérer." },
   { name: "rotation", label: "Stratégie de sortie", type: "select", options: [{ value: "FEFO", label: "FEFO (péremption la plus proche)" }, { value: "FIFO", label: "FIFO (premier entré, premier sorti)" }] },
   { name: "targetMarginPct", label: "Taux de marge cible (%)", type: "number" },
@@ -36,6 +38,7 @@ export default function ProductsPage() {
   const [all, setAll] = useState(false);
   const { data, loading, reload } = useApi<P[]>(`/products?${kind ? `kind=${kind}&` : ""}${all ? "all=1" : ""}`);
   const [edit, setEdit] = useState<P | "new" | null>(null);
+  const [units, setUnits] = useState<P | null>(null);
   const [toggle, setToggle] = useState<P | null>(null);
   const manage = can("products.manage");
   return (
@@ -48,7 +51,7 @@ export default function ProductsPage() {
         columns={[
           { key: "name", label: "Produit", render: (p) => <div><div className="font-medium text-navy-900">{p.name}</div><div className="text-xs text-slate-500">{p.sku}{p.category ? ` · ${p.category}` : ""}</div></div> },
           { key: "kind", label: "Type", render: (p) => <Badge tone="blue">{KIND_LABELS[p.kind]}</Badge>, hideOnMobile: true },
-          { key: "unit", label: "Unité", hideOnMobile: true },
+          { key: "unit", label: "Unité", render: (p) => <div>{p.unit}{p.units?.map((u) => <div key={u.unit} className="text-xs text-slate-500">1 {u.unit} = {fmtNum(u.factor)} {p.unit}</div>)}</div>, hideOnMobile: true },
           { key: "purchasePrice", label: "Prix d'achat", align: "right", render: (p) => fmtMoney(p.purchasePrice), hideOnMobile: true },
           { key: "costPrice", label: "Coût de revient", align: "right", render: (p) => fmtMoney(p.costPrice), hideOnMobile: true },
           { key: "salePrice", label: "Prix de vente", align: "right", render: (p) => fmtMoney(p.salePrice) },
@@ -57,6 +60,7 @@ export default function ProductsPage() {
           { key: "actions", label: "", align: "right", render: (p) => manage && (
             <div className="flex justify-end gap-1">
               <Button size="sm" variant="ghost" onClick={() => setEdit(p)} aria-label="Modifier"><Pencil className="h-4 w-4" /></Button>
+              <Button size="sm" variant="ghost" onClick={() => setUnits(p)} aria-label="Unités de conversion" title="Unités de conversion"><Scale className="h-4 w-4" /></Button>
               <Button size="sm" variant="ghost" onClick={() => setToggle(p)} aria-label={p.active ? "Désactiver" : "Réactiver"}><Power className="h-4 w-4" /></Button>
             </div>) },
         ]} />
@@ -66,6 +70,7 @@ export default function ProductsPage() {
           if (edit === "new") await api("/products", { body: v }); else await api(`/products/${(edit as P).id}`, { method: "PATCH", body: { ...v, shelfLifeValidatedAt: v.shelfLifeValidatedAt } });
           toast("Produit enregistré"); reload();
         }} />
+      <UnitsModal product={units} onClose={() => setUnits(null)} done={reload} />
       <ConfirmDialog open={!!toggle} onClose={() => setToggle(null)} title={toggle?.active ? "Désactiver le produit" : "Réactiver le produit"}
         message="Un produit désactivé n'apparaît plus dans les ventes ni les recettes ; son historique est conservé." confirmLabel="Confirmer"
         onConfirm={async () => { await api(`/products/${toggle!.id}`, { method: "PATCH", body: { active: !toggle!.active } }); toast("Statut modifié"); reload(); }} />

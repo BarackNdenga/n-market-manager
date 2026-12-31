@@ -4,7 +4,7 @@
  * Il n'existe volontairement aucune réinitialisation générale.
  */
 export type SettingValue = string | number | string[] | undefined;
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+ 
 export type Settings = Record<string, any>;
 export type Setting = {
   key: string; group: string; label: string; keywords: string;
@@ -81,6 +81,13 @@ export const SETTINGS: Setting[] = [
     purpose: "Évite les dépenses importantes sans pièce justificative.", how: "Au-dessus de ce montant, la dépense est refusée si la référence de la pièce n'est pas saisie, même pour un responsable.",
     needs: "Le montant à partir duquel vous exigez un reçu ou une facture.", checks: "Enregistrez une dépense au-dessus du montant sans référence : elle doit être refusée.",
     preview: (v) => (Number(v) > 0 ? `Toute dépense supérieure à ${usd(v)} exigera la référence d'une pièce.` : "Aucun justificatif ne sera exigé, quel que soit le montant."),
+  }),
+  config("threeWayMatchTolerancePct")({
+    key: "purchase.matchTolerance", group: "Validations et seuils", label: "Écart accepté entre facture fournisseur et réception", keywords: "facture fournisseur rapprochement écart tolérance achat réception", type: "number", min: 0, max: 100, unit: "%", zero: "Aucun écart accepté",
+    purpose: "Évite de payer une facture différente de la marchandise reçue.", how: "Au rapprochement, le montant facturé est comparé au montant de la réception. Si l'écart dépasse ce pourcentage, la facture ne peut pas être payée avant l'accord d'un responsable.",
+    values: "Pourcentage de 0 à 100. 0 exige un montant identique.", needs: "La différence que vous acceptez sans vérification (arrondis, petits frais).", modules: ["Achats"], impact: "S'applique aux prochains rapprochements. Les factures déjà rapprochées ne changent pas.",
+    checks: "Rapprochez une facture dont le montant dépasse la tolérance : elle doit passer en « Écart à valider ».",
+    preview: (v) => `Pour une réception de 100 $, une facture entre ${(100 - Number(v)).toFixed(2)} $ et ${(100 + Number(v)).toFixed(2)} $ sera acceptée.`,
   }),
   config("saleDiscountMaxPct")({
     key: "sale.discount", group: "Ventes", label: "Remise maximale sans autorisation", keywords: "remise rabais réduction prix vente maximum", type: "number", min: 0, max: 100, unit: "%", zero: "Sans limite",

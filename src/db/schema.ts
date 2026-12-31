@@ -18,6 +18,8 @@ const created = () => timestamp("created_at", { withTimezone: true }).notNull().
 const money = (n: string) => numeric(n, { precision: 18, scale: 2 }).notNull().default("0");
 const cost4 = (n: string) => numeric(n, { precision: 18, scale: 4 }).notNull().default("0");
 const qty = (n: string) => numeric(n, { precision: 18, scale: 3 }).notNull().default("0");
+/** Prix ramené à l'unité de base : la précision évite de déformer le montant d'une ligne saisie en sacs ou en cartons. */
+const price8 = (n: string) => numeric(n, { precision: 20, scale: 8 }).notNull().default("0");
 const fx = () => numeric("fx_rate", { precision: 18, scale: 4 }).notNull().default("1");
 
 // ───────────────────────── Plateforme ─────────────────────────
@@ -259,6 +261,7 @@ export const products = pgTable("products", {
   costPrice: cost4("cost_price"),
   salePrice: cost4("sale_price"),
   minStock: qty("min_stock"),
+  maxStock: qty("max_stock"), // 0 = pas de maximum
   storageConditions: text("storage_conditions"),
   shelfLifeDays: integer("shelf_life_days"), // uniquement si validée par un responsable qualité
   shelfLifeValidatedBy: text("shelf_life_validated_by"),
@@ -382,7 +385,9 @@ export const purchaseOrderItems = pgTable("purchase_order_items", {
   orderId: uuid("order_id").notNull().references(() => purchaseOrders.id),
   productId: uuid("product_id").notNull().references(() => products.id),
   qty: qty("qty"),
-  unitPrice: cost4("unit_price"),
+  unitPrice: price8("unit_price"),
+  enteredUnit: text("entered_unit"),
+  enteredQty: numeric("entered_qty", { precision: 18, scale: 3 }),
   receivedQty: qty("received_qty"),
   ancillaryCostAllocated: money("ancillary_cost_allocated"),
 });
@@ -408,7 +413,8 @@ export const purchaseReceiptItems = pgTable("purchase_receipt_items", {
   productId: uuid("product_id").notNull().references(() => products.id),
   lotId: uuid("lot_id").notNull().references(() => lots.id),
   qty: qty("qty"),
-  unitPrice: cost4("unit_price"),
+  returnedQty: qty("returned_qty"),
+  unitPrice: price8("unit_price"),
   ancillaryCost: money("ancillary_cost"),
 });
 export const supplierInvoices = pgTable("supplier_invoices", {
@@ -426,6 +432,9 @@ export const supplierInvoices = pgTable("supplier_invoices", {
   total: money("total"),
   paid: money("paid"),
   status: text("status").notNull().default("unpaid"), // unpaid | partial | paid
+  matchStatus: text("match_status"), // null (non rapprochée) | matched | disputed
+  invoicedTotal: numeric("invoiced_total", { precision: 18, scale: 2 }),
+  matchNote: text("match_note"),
   createdAt: created(),
 }, (t) => [uniqueIndex("si_number").on(t.tenantId, t.workspaceId, t.number)]);
 export const supplierPriceHistory = pgTable("supplier_price_history", {
@@ -638,6 +647,8 @@ export const saleItems = pgTable("sale_items", {
   productId: uuid("product_id").notNull().references(() => products.id),
   qty: qty("qty"),
   unitPrice: cost4("unit_price"),
+  enteredUnit: text("entered_unit"),
+  enteredQty: numeric("entered_qty", { precision: 18, scale: 3 }),
   discount: money("discount"),
   lineTotal: money("line_total"),
   unitCost: cost4("unit_cost"), // USD, coût moyen des lots alloués
@@ -749,7 +760,9 @@ export const productions = pgTable("productions", {
   sellableQty: qty("sellable_qty"),
   lossQty: qty("loss_qty"),
   yieldPct: numeric("yield_pct", { precision: 8, scale: 2 }).notNull().default("0"),
-  status: text("status").notNull().default("planned"), // planned | in_progress | completed | controlled | rejected
+  status: text("status").notNull().default("planned"), // draft | planned | waiting_materials | in_progress | completed | quality_control | controlled | rejected | cancelled
+  locationId: uuid("location_id").references(() => locations.id), // null = entrepôt principal
+  equipmentIds: jsonb("equipment_ids").$type<string[]>().notNull().default([]),
   params: jsonb("params").$type<Record<string, string | number>>().notNull().default({}),
   materialCost: cost4("material_cost"), packagingCost: cost4("packaging_cost"), laborCost: cost4("labor_cost"),
   electricityCost: cost4("electricity_cost"), waterCost: cost4("water_cost"), transportCost: cost4("transport_cost"),
@@ -989,3 +1002,84 @@ export const taxPayments = pgTable("tax_payments", {
   createdBy: uuid("created_by").notNull().references(() => users.id),
   createdAt: created(),
 }, (t) => [index("tax_payment_obligation_idx").on(t.tenantId, t.obligationId, t.paymentDate)]);
+
+// ───────────────────────── Unités, demandes d'achat, retours fournisseur, équipements ─────────────────────────
+export const productUnits = pgTable("product_units", {
+  id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  productId: uuid("product_id").notNull().references(() => products.id, { onDelete: "cascade" }),
+  unit: text("unit").notNull(),
+  factor: numeric("factor", { precision: 18, scale: 6 }).notNull(), // 1 unité = factor unités de base
+}, (t) => [uniqueIndex("product_units_unique").on(t.productId, sql`lower(unit)`)]);
+export const purchaseRequests = pgTable("purchase_requests", {
+  id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  number: text("number").notNull(),
+  status: text("status").notNull().default("pending"), // pending | approved | rejected | ordered | cancelled
+  reason: text("reason").notNull(),
+  neededDate: date("needed_date", { mode: "string" }),
+  productionId: uuid("production_id").references(() => productions.id),
+  orderId: uuid("order_id").references(() => purchaseOrders.id),
+  requestedBy: uuid("requested_by"),
+  requestedByName: text("requested_by_name"),
+  decidedByName: text("decided_by_name"),
+  decidedAt: timestamp("decided_at", { withTimezone: true }),
+  decisionReason: text("decision_reason"),
+  createdAt: created(),
+}, (t) => [uniqueIndex("purchase_requests_number").on(t.tenantId, t.workspaceId, t.number)]);
+export const purchaseRequestItems = pgTable("purchase_request_items", {
+  id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  requestId: uuid("request_id").notNull().references(() => purchaseRequests.id, { onDelete: "cascade" }),
+  productId: uuid("product_id").notNull().references(() => products.id),
+  qty: numeric("qty", { precision: 18, scale: 3 }).notNull(),
+});
+export const supplierReturns = pgTable("supplier_returns", {
+  id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  number: text("number").notNull(),
+  receiptId: uuid("receipt_id").notNull().references(() => purchaseReceipts.id),
+  invoiceId: uuid("invoice_id").references(() => supplierInvoices.id),
+  supplierId: uuid("supplier_id").notNull().references(() => suppliers.id),
+  returnDate: date("return_date", { mode: "string" }).notNull(),
+  reason: text("reason").notNull(),
+  currency: text("currency").notNull(),
+  total: numeric("total", { precision: 18, scale: 2 }).notNull(),
+  refundAmount: money("refund_amount"),
+  createdBy: uuid("created_by"),
+  createdAt: created(),
+}, (t) => [uniqueIndex("supplier_returns_number").on(t.tenantId, t.workspaceId, t.number)]);
+export const supplierReturnItems = pgTable("supplier_return_items", {
+  id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  returnId: uuid("return_id").notNull().references(() => supplierReturns.id),
+  receiptItemId: uuid("receipt_item_id").notNull().references(() => purchaseReceiptItems.id),
+  productId: uuid("product_id").notNull().references(() => products.id),
+  lotId: uuid("lot_id").notNull().references(() => lots.id),
+  qty: numeric("qty", { precision: 18, scale: 3 }).notNull(),
+  value: numeric("value", { precision: 18, scale: 2 }).notNull(),
+});
+export const equipment = pgTable("equipment", {
+  id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  name: text("name").notNull(),
+  code: text("code"),
+  notes: text("notes"),
+  status: text("status").notNull().default("available"), // available | out_of_service
+  cleaningRequired: boolean("cleaning_required").notNull().default(false),
+  needsCleaning: boolean("needs_cleaning").notNull().default(false),
+  maintenanceEveryDays: integer("maintenance_every_days"),
+  nextMaintenance: date("next_maintenance", { mode: "string" }),
+  active: boolean("active").notNull().default(true),
+  createdAt: created(),
+});
+export const equipmentLogs = pgTable("equipment_logs", {
+  id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  equipmentId: uuid("equipment_id").notNull().references(() => equipment.id),
+  type: text("type").notNull(), // maintenance | cleaning | breakdown
+  logDate: date("log_date", { mode: "string" }).notNull(),
+  description: text("description"),
+  performedBy: text("performed_by"),
+  createdAt: created(),
+});

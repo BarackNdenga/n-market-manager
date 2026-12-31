@@ -5,7 +5,7 @@ import { api, qstr, useApi, useCan, useToast } from "@/lib/client";
 import { Button, Card, DataTable, DateRange, Field, FormModal, Kpi, PageHeader, inputCls } from "@/components/ui";
 import { fmtMoney, fmtNum, shiftIsoDate, todayKinshasa } from "@/lib/format";
 
-type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type R = Record<string, any>;  
 export default function CostingPage() {
   const toast = useToast(); const can = useCan();
   const to0 = todayKinshasa(); const from0 = shiftIsoDate(to0, -29);

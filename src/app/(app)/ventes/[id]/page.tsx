@@ -6,7 +6,7 @@ import { api, newKey, useApi, useCan, useToast } from "@/lib/client";
 import { Button, Card, ConfirmDialog, DataTable, Dl, ErrorBox, FormModal, Kpi, Modal, PageHeader, Spinner, StatusBadge, inputCls, Field } from "@/components/ui";
 import { fmtDate, fmtMoney, fmtNum, PAYMENT_METHODS } from "@/lib/format";
 
-type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type R = Record<string, any>;  
 type D = { sale: R; customer: R | null; posName: string | null; items: R[]; payments: R[]; returns: R[] };
 type Acc = { id: string; name: string; currency: string }[];
 

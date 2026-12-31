@@ -2,11 +2,12 @@
 import { z } from "zod";
 import { and, eq, sql } from "drizzle-orm";
 import { withTenant, type Tx } from "@/server/db/tx";
-import { products, purchaseOrderItems, purchaseOrders, purchaseReceiptItems, purchaseReceipts, supplierInvoices, supplierPriceHistory, suppliers, lots } from "@/db/schema";
-import { AppError, audit, badRequest, claimIdempotency, conflict, lockProducts, nextNumber, notFound, num, round2, round3, setIdempotencyResult, toUsd, today, type Ctx } from "@/server/lib/core";
+import { supplierReturnItems, supplierReturns, products, purchaseOrderItems, purchaseOrders, purchaseReceiptItems, purchaseReceipts, supplierInvoices, supplierPriceHistory, suppliers, lots } from "@/db/schema";
+import { AppError, audit, badRequest, claimIdempotency, conflict, forbidden, lockProducts, nextNumber, notFound, num, round2, round3, setIdempotencyResult, toUsd, today, type Ctx } from "@/server/lib/core";
 import { postEntry, stockAccount } from "./accounting";
 import { getConfig, requireApproval } from "./config";
 import { fxFor, getAccount, recordPayment } from "./finance";
+import { toBaseUnits } from "./units";
 import { createLot, getMainLocation, recordMovement } from "./stock";
 import { allocateMoneyByWeights, allocateReceiptShare } from "@/lib/purchase-costing";
 
@@ -15,10 +16,11 @@ const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 export const orderSchema = z.object({
   supplierId: z.string().uuid(), orderDate: dateStr.optional(), expectedDate: dateStr.nullish(), currency: z.enum(["USD", "CDF"]).default("USD"), notes: z.string().nullish(),
   ancillaryCosts: z.number().min(0).default(0),
-  items: z.array(z.object({ productId: z.string().uuid(), qty: z.number().positive(), unitPrice: z.number().min(0) })).min(1, "Ajoutez au moins une ligne"),
+  items: z.array(z.object({ productId: z.string().uuid(), qty: z.number().positive(), unit: z.string().nullish(), unitPrice: z.number().min(0) })).min(1, "Ajoutez au moins une ligne"),
 });
-export async function createOrder(ctx: Ctx, i: z.infer<typeof orderSchema>) {
-  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+export const createOrder = (ctx: Ctx, i: z.infer<typeof orderSchema>) => withTenant(ctx.tenantId, ctx.workspaceId, (tx) => createOrderTx(tx, ctx, i));
+export async function createOrderTx(tx: Tx, ctx: Ctx, i: z.infer<typeof orderSchema>) {
+    const lines = await toBaseUnits(tx, ctx.tenantId, i.items);
     const [s] = await tx.select().from(suppliers).where(and(eq(suppliers.id, i.supplierId), eq(suppliers.tenantId, ctx.tenantId)));
     if (!s) throw notFound("Fournisseur introuvable");
     const pids = i.items.map((x) => x.productId);
@@ -34,10 +36,9 @@ export async function createOrder(ctx: Ctx, i: z.infer<typeof orderSchema>) {
       tenantId: ctx.tenantId, number, supplierId: i.supplierId, orderDate, expectedDate: i.expectedDate ?? null, currency: i.currency,
       fxRate: String(fx), total: String(total), ancillaryCosts: String(i.ancillaryCosts), notes: i.notes ?? null, createdBy: ctx.userId,
     }).returning();
-    await tx.insert(purchaseOrderItems).values(i.items.map((x) => ({ tenantId: ctx.tenantId, orderId: o.id, productId: x.productId, qty: String(x.qty), unitPrice: String(x.unitPrice) })));
+    await tx.insert(purchaseOrderItems).values(lines.map((x) => ({ tenantId: ctx.tenantId, orderId: o.id, productId: x.productId, qty: String(x.qty), unitPrice: String(x.unitPrice), enteredUnit: x.enteredUnit, enteredQty: x.enteredQty })));
     await audit(tx, ctx, "create", "purchase_order", o.id, { number, itemTotal: round2(itemTotal), ancillaryCosts: i.ancillaryCosts, total });
     return o;
-  });
 }
 
 export async function listOrders(ctx: Ctx, q: { status?: string }) {
@@ -53,11 +54,14 @@ export async function getOrder(ctx: Ctx, id: string) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [o] = await tx.select().from(purchaseOrders).where(and(eq(purchaseOrders.id, id), eq(purchaseOrders.tenantId, ctx.tenantId)));
     if (!o) throw notFound("Commande introuvable");
-    const items = await tx.execute(sql`select i.id, i.product_id, i.qty, i.unit_price, i.received_qty, p.name as product_name, p.unit, p.kind from purchase_order_items i join products p on p.id = i.product_id where i.order_id = ${id} order by p.name`);
+    const items = await tx.execute(sql`select i.id, i.product_id, i.qty, i.unit_price, i.received_qty, i.entered_unit, i.entered_qty, p.name as product_name, p.unit, p.kind from purchase_order_items i join products p on p.id = i.product_id where i.order_id = ${id} order by p.name`);
     const receipts = await tx.execute(sql`select id, number, receipt_date, delivery_ref, ancillary_costs from purchase_receipts where order_id = ${id} order by created_at`);
-    const invoices = await tx.execute(sql`select id, number, total, paid, status, due_date, currency from supplier_invoices where order_id = ${id} order by created_at`);
+    const receiptItems = await tx.execute(sql`select ri.id, ri.receipt_id, ri.qty, ri.returned_qty, ri.unit_price, p.name as product_name, p.unit, l.lot_number from purchase_receipt_items ri
+      join purchase_receipts r on r.id = ri.receipt_id join products p on p.id = ri.product_id join lots l on l.id = ri.lot_id where r.order_id = ${id} order by r.created_at, p.name`);
+    const returns = await tx.execute(sql`select sr.id, sr.number, sr.return_date, sr.reason, sr.total, sr.refund_amount from supplier_returns sr join purchase_receipts r on r.id = sr.receipt_id where r.order_id = ${id} order by sr.created_at`);
+    const invoices = await tx.execute(sql`select id, number, total, paid, status, due_date, currency, receipt_id, match_status, invoiced_total, match_note, supplier_ref from supplier_invoices where order_id = ${id} order by created_at`);
     const [s] = await tx.select().from(suppliers).where(eq(suppliers.id, o.supplierId));
-    return { order: o, supplier: s, items: items.rows, receipts: receipts.rows, invoices: invoices.rows };
+    return { order: o, supplier: s, items: items.rows, receipts: receipts.rows, receiptItems: receiptItems.rows, returns: returns.rows, invoices: invoices.rows };
   });
 }
 export async function cancelOrder(ctx: Ctx, id: string, reason: string) {
@@ -74,6 +78,7 @@ export async function cancelOrder(ctx: Ctx, id: string, reason: string) {
 async function payInvoiceTx(tx: Tx, ctx: Ctx, invoiceId: string, p: { accountId: string; amount: number; method?: string; date?: string }) {
   const [inv] = await tx.select().from(supplierInvoices).where(and(eq(supplierInvoices.id, invoiceId), eq(supplierInvoices.tenantId, ctx.tenantId))).for("update");
   if (!inv) throw notFound("Facture fournisseur introuvable");
+  if (inv.matchStatus === "disputed") throw conflict(`La facture ${inv.number} présente un écart avec la réception (${inv.invoicedTotal} facturés contre ${inv.total} reçus) : faites valider l'écart avant de payer.`);
   const remaining = round2(num(inv.total) - num(inv.paid));
   const amount = round2(p.amount);
   if (amount <= 0) throw badRequest("Montant invalide.");
@@ -201,10 +206,101 @@ export async function paySupplierInvoice(ctx: Ctx, invoiceId: string, i: z.infer
   });
 }
 
+export const matchSchema = z.object({
+  supplierRef: z.string().trim().min(1, "Indiquez le numéro de la facture reçue"), invoicedTotal: z.number().positive(), accept: z.boolean().default(false), reason: z.string().trim().nullish(),
+});
+/**
+ * Rapprochement commande → réception → facture. La dette naît de la réception ; la facture du fournisseur la confirme.
+ * Écart dans la tolérance : corrigé et accepté. Au-delà : paiement bloqué jusqu'à la validation d'un responsable.
+ */
+export async function matchInvoice(ctx: Ctx, id: string, i: z.infer<typeof matchSchema>) {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const [inv] = await tx.select().from(supplierInvoices).where(and(eq(supplierInvoices.id, id), eq(supplierInvoices.tenantId, ctx.tenantId))).for("update");
+    if (!inv) throw notFound("Facture fournisseur introuvable");
+    if (inv.matchStatus === "matched") throw conflict("Cette facture est déjà rapprochée.");
+    const received = num(inv.total), invoiced = round2(i.invoicedTotal), diff = round2(invoiced - received);
+    const tolerance = (await getConfig(tx, ctx.tenantId)).threeWayMatchTolerancePct ?? 0;
+    const within = Math.abs(diff) <= round2((received * tolerance) / 100) + 0.005;
+    if (i.accept && !within) {
+      if (!ctx.permissions.includes("approvals.manage")) throw forbidden("Un responsable autorisé doit valider cet écart.");
+      if (!i.reason) throw badRequest("Indiquez pourquoi l'écart est accepté.");
+    }
+    const base = { supplierRef: i.supplierRef, invoicedTotal: String(invoiced), matchNote: i.reason ?? null };
+    if (!within && !i.accept) {
+      await tx.update(supplierInvoices).set({ ...base, matchStatus: "disputed" }).where(eq(supplierInvoices.id, id));
+      await audit(tx, ctx, "dispute", "supplier_invoice", id, { received, invoiced });
+      return { status: "disputed", diff };
+    }
+    if (invoiced < num(inv.paid) - 0.005) throw badRequest(`La facture est déjà payée à hauteur de ${inv.paid} ${inv.currency}, plus que le montant facturé.`);
+    if (diff !== 0) {
+      const usd = round2(toUsd(invoiced, num(inv.fxRate)) - toUsd(received, num(inv.fxRate)));
+      await postEntry(tx, ctx, { journal: "AC", date: today(), label: `Écart de facture ${inv.number} (${i.supplierRef})`, sourceType: "supplier_invoice_match", sourceId: id,
+        lines: usd > 0 ? [{ account: "@stock.variation", debit: usd }, { account: "@suppliers", credit: usd }] : [{ account: "@suppliers", debit: -usd }, { account: "@stock.variation", credit: -usd }] });
+    }
+    await tx.update(supplierInvoices).set({ ...base, matchStatus: "matched", total: String(invoiced), status: num(inv.paid) >= invoiced - 0.005 ? "paid" : num(inv.paid) > 0 ? "partial" : "unpaid" }).where(eq(supplierInvoices.id, id));
+    await audit(tx, ctx, "match", "supplier_invoice", id, { received, invoiced, reason: i.reason });
+    return { status: "matched", diff };
+  });
+}
+
+export const supplierReturnSchema = z.object({
+  reason: z.string().trim().min(3, "Un motif est obligatoire"), date: dateStr.optional(), refundAccountId: z.string().uuid().optional(), idempotencyKey: z.string().optional(),
+  items: z.array(z.object({ receiptItemId: z.string().uuid(), qty: z.number().positive() })).min(1, "Indiquez au moins une quantité"),
+});
+/** Retour au fournisseur : le lot reçu sort du stock, la dette diminue du prix d'achat ; ce qui a déjà été payé en trop est remboursé. */
+export async function returnToSupplier(ctx: Ctx, receiptId: string, i: z.infer<typeof supplierReturnSchema>) {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const idem = await claimIdempotency(tx, ctx.tenantId, ctx.workspaceId, "po.return", i.idempotencyKey);
+    if (idem.replay) return { replay: true, id: idem.resultId };
+    const [rc] = await tx.select().from(purchaseReceipts).where(and(eq(purchaseReceipts.id, receiptId), eq(purchaseReceipts.tenantId, ctx.tenantId))).for("update");
+    if (!rc) throw notFound("Réception introuvable");
+    const [inv] = await tx.select().from(supplierInvoices).where(eq(supplierInvoices.receiptId, receiptId)).for("update");
+    if (!inv) throw notFound("Facture de la réception introuvable");
+    if (inv.matchStatus === "disputed") throw conflict("Réglez d'abord l'écart de facture de cette réception.");
+    if (new Set(i.items.map((x) => x.receiptItemId)).size !== i.items.length) throw badRequest("Une ligne ne peut apparaître qu'une fois.");
+    const lines = await tx.select().from(purchaseReceiptItems).where(eq(purchaseReceiptItems.receiptId, receiptId));
+    await lockProducts(tx, ctx.tenantId, lines.map((l) => l.productId));
+    const date = i.date ?? today(), fx = num(inv.fxRate), number = await nextNumber(tx, ctx.tenantId, "supplier_return", "RF");
+    const returnId = crypto.randomUUID(); let total = 0; const stockCredits = new Map<string, number>(); const rows: (typeof supplierReturnItems.$inferInsert)[] = [];
+    for (const x of i.items) {
+      const line = lines.find((l) => l.id === x.receiptItemId);
+      if (!line) throw badRequest("Ligne de réception inconnue.");
+      const left = round3(num(line.qty) - num(line.returnedQty));
+      if (x.qty > left + 0.0005) throw badRequest(`Quantité retournée (${x.qty}) supérieure au reste de la réception (${left}).`);
+      const [lot] = await tx.select().from(lots).where(eq(lots.id, line.lotId));
+      const [p] = await tx.select().from(products).where(eq(products.id, line.productId));
+      await recordMovement(tx, ctx, { productId: line.productId, lotId: line.lotId, locationId: rc.locationId, qty: -x.qty, type: "supplier_return", unitCost: num(lot.unitCost), sourceType: "supplier_return", sourceId: returnId, reason: i.reason, date });
+      await tx.update(purchaseReceiptItems).set({ returnedQty: String(round3(num(line.returnedQty) + x.qty)) }).where(eq(purchaseReceiptItems.id, line.id));
+      const value = round2(x.qty * num(line.unitPrice)); total = round2(total + value);
+      const acct = stockAccount(p.kind); stockCredits.set(acct, round2((stockCredits.get(acct) ?? 0) + x.qty * num(lot.unitCost)));
+      rows.push({ tenantId: ctx.tenantId, returnId, receiptItemId: line.id, productId: line.productId, lotId: line.lotId, qty: String(x.qty), value: String(value) });
+    }
+    if (total > num(inv.total) + 0.005) throw badRequest("Le retour dépasse le montant de la facture.");
+    const newTotal = round2(num(inv.total) - total), refund = round2(Math.max(0, num(inv.paid) - newTotal));
+    if (refund > 0.005 && !i.refundAccountId) throw badRequest(`La facture est déjà payée : le fournisseur vous doit ${refund} ${inv.currency}, indiquez le compte qui reçoit le remboursement.`);
+    await tx.insert(supplierReturns).values({ id: returnId, tenantId: ctx.tenantId, number, receiptId, invoiceId: inv.id, supplierId: rc.supplierId, returnDate: date, reason: i.reason, currency: inv.currency, total: String(total), refundAmount: String(refund), createdBy: ctx.userId });
+    await tx.insert(supplierReturnItems).values(rows);
+    const debt = round2(toUsd(num(inv.total), fx) - toUsd(newTotal, fx)), out = round2([...stockCredits.values()].reduce((s, v) => s + v, 0)), gap = round2(debt - out);
+    // Les frais annexes ne sont pas remboursés : l'écart avec la valeur du lot est une charge.
+    await postEntry(tx, ctx, { journal: "AC", date, label: `Retour fournisseur ${number} — facture ${inv.number}`, sourceType: "supplier_return", sourceId: returnId,
+      lines: [{ account: "@suppliers", debit: debt }, ...[...stockCredits].map(([account, credit]) => ({ account, credit })), gap > 0 ? { account: "@stock.variation", credit: gap } : { account: "@stock.variation", debit: -gap }] });
+    if (refund > 0.005) {
+      const acc = await getAccount(tx, ctx.tenantId, i.refundAccountId!);
+      if (acc.currency !== inv.currency) throw badRequest(`Remboursement en ${inv.currency} : choisissez un compte en ${inv.currency}.`);
+      await recordPayment(tx, ctx, { direction: "in", partyType: "supplier", supplierId: rc.supplierId, supplierInvoiceId: inv.id, accountId: acc.id, amount: refund, date, bookUsd: round2(toUsd(num(inv.paid), fx) - toUsd(round2(num(inv.paid) - refund), fx)), label: `Remboursement fournisseur ${number}` });
+    }
+    const paid = round2(num(inv.paid) - refund);
+    await tx.update(supplierInvoices).set({ total: String(newTotal), paid: String(paid), status: paid >= newTotal - 0.005 ? "paid" : paid > 0 ? "partial" : "unpaid" }).where(eq(supplierInvoices.id, inv.id));
+    await audit(tx, ctx, "return", "purchase_receipt", receiptId, { number, total, refund });
+    await setIdempotencyResult(tx, ctx.tenantId, ctx.workspaceId, "po.return", i.idempotencyKey, returnId);
+    return { id: returnId, number, total, refund };
+  });
+}
+
 export async function listSupplierInvoices(ctx: Ctx, q: { status?: string; supplierId?: string }) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
-      select i.id, i.number, i.invoice_date, i.due_date, i.currency, i.total, i.paid, i.status, i.supplier_ref, s.name as supplier_name
+      select i.id, i.number, i.invoice_date, i.due_date, i.currency, i.total, i.paid, i.status, i.supplier_ref, i.match_status, i.invoiced_total, i.match_note, s.name as supplier_name
       from supplier_invoices i join suppliers s on s.id = i.supplier_id
       where i.tenant_id = ${ctx.tenantId} and (${q.status ?? null}::text is null or i.status = ${q.status ?? null}) and (${q.supplierId ?? null}::uuid is null or i.supplier_id = ${q.supplierId ?? null})
       order by i.invoice_date desc, i.created_at desc limit 300`);

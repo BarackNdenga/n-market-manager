@@ -6,9 +6,11 @@ import { api, newKey, useApi, useToast } from "@/lib/client";
 import { Button, Card, ErrorBox, Field, PageHeader, inputCls } from "@/components/ui";
 import { fmtMoney, fmtNum, PAYMENT_METHODS, todayKinshasa } from "@/lib/format";
 
-type Prod = { id: string; name: string; sku: string; unit: string; kind: string; salePrice: number; stockQty: number };
-type Line = { productId: string; qty: string; unitPrice: string; discount: string };
-const empty = (): Line => ({ productId: "", qty: "1", unitPrice: "", discount: "0" });
+import { UnitSelect, unitFactor, type UnitDef } from "@/components/units";
+
+type Prod = { id: string; name: string; sku: string; unit: string; units?: UnitDef[]; kind: string; salePrice: number; stockQty: number };
+type Line = { productId: string; unit: string; qty: string; unitPrice: string; discount: string };
+const empty = (): Line => ({ productId: "", unit: "", qty: "1", unitPrice: "", discount: "0" });
 
 export default function NewSalePage() {
   const router = useRouter(); const toast = useToast();
@@ -38,14 +40,15 @@ export default function NewSalePage() {
   const accs = useMemo(() => (accounts.data ?? []).filter((a) => a.currency === currency), [accounts.data, currency]);
   const paidNum = paid === "" ? total : Number(paid);
   const setLine = (i: number, patch: Partial<Line>) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
-  const pick = (i: number, id: string) => { const p = sellable.find((x) => x.id === id); setLine(i, { productId: id, unitPrice: p ? String(Math.round(p.salePrice * fx * 100) / 100) : "" }); };
+  const pick = (i: number, id: string) => { const p = sellable.find((x) => x.id === id); setLine(i, { productId: id, unit: "", unitPrice: p ? priceFor(p, "") : "" }); };
+  const priceFor = (p: Prod, unit: string) => String(Math.round(p.salePrice * unitFactor(p, unit) * fx * 100) / 100);
 
   const submit = async (mode: "sale" | "order" | "quote") => {
     setBusy(true); setErr("");
     try {
       const body = {
         mode, validUntil: mode === "quote" ? validUntil || undefined : undefined, currency, customerId: customerId || undefined, posId: posId || undefined, saleDate: date, notes: notes || undefined, discount: Number(discount || 0), idempotencyKey: key,
-        items: lines.filter((l) => l.productId).map((l) => ({ productId: l.productId, qty: Number(l.qty), unitPrice: Number(l.unitPrice), discount: Number(l.discount || 0) })),
+        items: lines.filter((l) => l.productId).map((l) => ({ productId: l.productId, qty: Number(l.qty), unit: l.unit || undefined, unitPrice: Number(l.unitPrice), discount: Number(l.discount || 0) })),
         payment: mode === "sale" && paidNum > 0 ? { accountId, amount: paidNum, method } : undefined,
       };
       if (!body.items.length) throw new Error("Ajoutez au moins un produit.");
@@ -75,7 +78,7 @@ export default function NewSalePage() {
                 return (
                   <div key={i} className="grid grid-cols-12 items-end gap-2 rounded-lg border border-slate-100 p-2">
                     <div className="col-span-12 sm:col-span-4"><Field label="Produit"><select className={inputCls} value={l.productId} onChange={(e) => pick(i, e.target.value)}><option value="">— Choisir —</option>{sellable.map((x) => <option key={x.id} value={x.id}>{x.name} ({fmtNum(x.stockQty)} {x.unit})</option>)}</select></Field></div>
-                    <div className="col-span-4 sm:col-span-2"><Field label={`Qté${p ? ` (${p.unit})` : ""}`}><input type="number" min="0" step="any" className={inputCls} value={l.qty} onChange={(e) => setLine(i, { qty: e.target.value })} /></Field></div>
+                    <div className="col-span-4 sm:col-span-2"><Field label={`Qté${p ? ` (${l.unit || p.unit})` : ""}`}><input type="number" min="0" step="any" className={inputCls} value={l.qty} onChange={(e) => setLine(i, { qty: e.target.value })} />{!!p?.units?.length && <UnitSelect className="mt-1" product={p} value={l.unit} onChange={(unit) => setLine(i, { unit, unitPrice: priceFor(p, unit) })} />}</Field></div>
                     <div className="col-span-4 sm:col-span-2"><Field label="Prix unit."><input type="number" min="0" step="any" className={inputCls} value={l.unitPrice} onChange={(e) => setLine(i, { unitPrice: e.target.value })} /></Field></div>
                     <div className="col-span-4 sm:col-span-2"><Field label="Remise"><input type="number" min="0" step="any" className={inputCls} value={l.discount} onChange={(e) => setLine(i, { discount: e.target.value })} /></Field></div>
                     <div className="col-span-10 text-right text-sm font-semibold sm:col-span-1">{fmtMoney(lineTotal(l), currency)}</div>

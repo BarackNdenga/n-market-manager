@@ -5,7 +5,7 @@ import { api, newKey, useApi, useCan, useToast } from "@/lib/client";
 import { Badge, Button, Card, DataTable, ErrorBox, Field, FormModal, Modal, PageHeader, Spinner, Tabs, inputCls, Kpi, DateRange } from "@/components/ui";
 import { fmtDate, fmtMoney, fmtNum } from "@/lib/format";
 
-type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type R = Record<string, any>;  
 export default function PosPage() {
   const can = useCan(); const toast = useToast();
   const [tab, setTab] = useState("ranking"); const [range, setRange] = useState({ from: "", to: "" });

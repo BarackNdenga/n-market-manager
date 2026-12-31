@@ -5,7 +5,7 @@ import { api, useApi, useCan, useToast } from "@/lib/client";
 import { Badge, Button, Card, DataTable, Dl, FormModal, Modal, PageHeader, Spinner, StatusBadge, Tabs, Kpi, cx } from "@/components/ui";
 import { fmtDate, fmtMoney, PAYMENT_METHODS, todayKinshasa } from "@/lib/format";
 
-type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type R = Record<string, any>;  
 const MONTHS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
 
 function Calendar({ sessions, onPick }: { sessions: R[]; onPick: (s: R) => void }) {

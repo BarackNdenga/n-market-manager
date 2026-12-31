@@ -66,7 +66,7 @@ export function Badge({ tone = "gray", children }: { tone?: keyof typeof tones; 
   return <span className={cx("inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset", tones[tone])}>{children}</span>;
 }
 export function StatusBadge({ status }: { status: string }) {
-  const tone = ({ validated: "green", controlled: "green", approved: "green", paid: "green", received: "green", active: "green", done: "green", pass: "green", completed: "blue", in_progress: "blue", ordered: "blue", planned: "gray", order: "amber", pending: "amber", partial: "amber", partially_received: "amber", unpaid: "red", cancelled: "red", rejected: "red", quarantine: "amber", suspended: "amber", fail: "red" } as Record<string, string>)[status] ?? "gray";
+  const tone = ({ validated: "green", controlled: "green", approved: "green", paid: "green", received: "green", active: "green", done: "green", pass: "green", matched: "green", quality_control: "amber", waiting_materials: "amber", to_approve: "amber", disputed: "red", completed: "blue", in_progress: "blue", ordered: "blue", planned: "gray", order: "amber", pending: "amber", partial: "amber", partially_received: "amber", unpaid: "red", cancelled: "red", rejected: "red", quarantine: "amber", suspended: "amber", fail: "red" } as Record<string, string>)[status] ?? "gray";
   return <Badge tone={tone}>{STATUS_LABELS[status] ?? status}</Badge>;
 }
 

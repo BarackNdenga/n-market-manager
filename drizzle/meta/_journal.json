@@ -92,6 +92,13 @@
       "when": 1798000700000,
       "tag": "0012_quotes",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798000800000,
+      "tag": "0013_purchasing_production",
+      "breakpoints": true
     }
   ]
 }

@@ -5,7 +5,7 @@ import { api, qstr, useApi, useCan, useToast } from "@/lib/client";
 import { Badge, Button, ConfirmDialog, DataTable, DateRange, FormModal, Kpi, PageHeader, Select, StatusBadge, Tabs } from "@/components/ui";
 import { ACCOUNT_TYPES, EXPENSE_CATEGORIES, fmtDate, fmtMoney, fmtNum } from "@/lib/format";
 
-type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type R = Record<string, any>;  
 const KIND: Record<string, string> = { customer_payment: "Paiement client", supplier_payment: "Paiement fournisseur", expense: "Dépense", income: "Recette", asset_purchase: "Achat d'immobilisation", transfer_in: "Transfert (entrée)", transfer_out: "Transfert (sortie)", refund: "Remboursement", training_payment: "Paiement accompagnement", reversal: "Annulation", marketer_commission: "Commission marketeur", tax_payment: "Paiement d'impôt" };
 
 export default function FinancePage() {

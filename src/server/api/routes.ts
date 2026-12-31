@@ -16,6 +16,8 @@ import * as fin from "@/server/modules/finance";
 import * as master from "@/server/modules/master";
 import * as purchasing from "@/server/modules/purchasing";
 import * as prod from "@/server/modules/production";
+import * as preq from "@/server/modules/purchase-requests";
+import * as equip from "@/server/modules/equipment";
 import * as sales from "@/server/modules/sales";
 import * as pos from "@/server/modules/pos";
 import * as trace from "@/server/modules/traceability";
@@ -100,6 +102,7 @@ route.post("/notifications/read", { summary: "Marquer comme lues", tag: "Tableau
 route.get("/products", { summary: "Catalogue produits", tag: "Produits", perm: ["products.view", "stock.view", "production.view"] }, async ({ ctx, query }) => master.listProducts(ctx, { kind: qs(query, "kind"), search: qs(query, "search"), all: query.get("all") === "1" }));
 route.post("/products", { summary: "Créer un produit", tag: "Produits", perm: "products.manage", schema: master.productSchema }, async ({ ctx, body }) => master.createProduct(ctx, body));
 route.patch("/products/:id", { summary: "Modifier / désactiver un produit", tag: "Produits", perm: "products.manage", schema: master.productPatchSchema }, async ({ ctx, params, body }) => master.updateProduct(ctx, params.id, body));
+route.put("/products/:id/units", { summary: "Définir les unités de conversion d'un produit", tag: "Produits", perm: "products.manage", schema: master.productUnitsSchema }, async ({ ctx, params, body }) => master.setProductUnits(ctx, params.id, body));
 
 route.get("/customers", { summary: "Clients", tag: "Clients", perm: ["customers.view", "sales.create"] }, async ({ ctx, query }) => master.listCustomers(ctx, { search: qs(query, "search"), all: query.get("all") === "1" }));
 route.post("/customers", { summary: "Créer un client", tag: "Clients", perm: ["customers.manage", "sales.create"], schema: master.customerSchema }, async ({ ctx, body }) => master.createCustomer(ctx, body));
@@ -127,6 +130,14 @@ route.get("/sales/:id/invoice.pdf", { summary: "Facture PDF", tag: "Ventes", per
 route.get("/payments/:id/receipt.pdf", { summary: "Reçu PDF", tag: "Ventes", perm: "sales.view" }, async ({ ctx, params }) => file(await exp.receiptPdf(ctx, params.id), PDF, "recu.pdf"));
 
 // ───────────── Achats ─────────────
+route.get("/purchase-requests", { summary: "Demandes d'achat", tag: "Achats", perm: ["purchases.view", "production.view"] }, async ({ ctx, query }) => preq.listRequests(ctx, { status: qs(query, "status") }));
+route.post("/purchase-requests", { summary: "Créer une demande d'achat", tag: "Achats", perm: ["purchases.manage", "production.manage", "stock.manage"], schema: preq.requestSchema }, async ({ ctx, body }) => preq.createRequest(ctx, body));
+route.post("/purchase-requests/:id/decide", { summary: "Valider ou refuser une demande d'achat", tag: "Achats", perm: "approvals.manage", schema: preq.decisionSchema }, async ({ ctx, params, body }) => preq.decideRequest(ctx, params.id, body));
+route.post("/purchase-requests/:id/cancel", { summary: "Annuler une demande d'achat", tag: "Achats", perm: "purchases.manage", schema: fin.cancelSchema }, async ({ ctx, params, body }) => preq.decideRequest(ctx, params.id, { decision: "cancel", reason: body.reason }));
+route.post("/purchase-requests/:id/order", { summary: "Transformer une demande validée en bon de commande", tag: "Achats", perm: "purchases.manage", schema: preq.orderRequestSchema }, async ({ ctx, params, body }) => preq.orderRequest(ctx, params.id, body));
+route.post("/productions/:id/purchase-request", { summary: "Demander l'achat des matières manquantes", tag: "Production", perm: "production.manage" }, async ({ ctx, params }) => preq.requestFromNeeds(ctx, params.id));
+route.post("/purchase-receipts/:id/return", { summary: "Retourner des articles au fournisseur", tag: "Achats", perm: "purchases.manage", schema: purchasing.supplierReturnSchema }, async ({ ctx, params, body }) => purchasing.returnToSupplier(ctx, params.id, body));
+route.post("/supplier-invoices/:id/match", { summary: "Rapprocher la facture reçue de la réception", tag: "Achats", perm: ["purchases.manage", "finance.manage"], schema: purchasing.matchSchema }, async ({ ctx, params, body }) => purchasing.matchInvoice(ctx, params.id, body));
 route.get("/purchase-orders", { summary: "Bons de commande", tag: "Achats", perm: "purchases.view" }, async ({ ctx, query }) => purchasing.listOrders(ctx, { status: qs(query, "status") }));
 route.post("/purchase-orders", { summary: "Créer un bon de commande", tag: "Achats", perm: "purchases.manage", schema: purchasing.orderSchema }, async ({ ctx, body }) => purchasing.createOrder(ctx, body));
 route.get("/purchase-orders/:id", { summary: "Détail d'un bon de commande", tag: "Achats", perm: "purchases.view" }, async ({ ctx, params }) => purchasing.getOrder(ctx, params.id));
@@ -151,6 +162,14 @@ route.post("/stock/inventory", { summary: "Inventaire", tag: "Stocks", perm: "st
 route.post("/stock/lots/:id/quality", { summary: "Changer le statut qualité d'un lot", tag: "Stocks", perm: "quality.control", schema: stock.lotQualitySchema }, async ({ ctx, params, body }) => stock.setLotQuality(ctx, params.id, body));
 
 // ───────────── Production ─────────────
+route.get("/equipment", { summary: "Équipements de production", tag: "Production", perm: "production.view" }, async ({ ctx }) => equip.listEquipment(ctx));
+route.post("/equipment", { summary: "Ajouter un équipement", tag: "Production", perm: "production.manage", schema: equip.equipmentSchema }, async ({ ctx, body }) => equip.createEquipment(ctx, body));
+route.patch("/equipment/:id", { summary: "Modifier un équipement", tag: "Production", perm: "production.manage", schema: equip.equipmentPatchSchema }, async ({ ctx, params, body }) => equip.updateEquipment(ctx, params.id, body));
+route.get("/equipment/:id/logs", { summary: "Entretiens, nettoyages et pannes", tag: "Production", perm: "production.view" }, async ({ ctx, params }) => equip.equipmentLogs(ctx, params.id));
+route.post("/equipment/:id/logs", { summary: "Enregistrer un entretien, un nettoyage ou une panne", tag: "Production", perm: "production.manage", schema: equip.logSchema }, async ({ ctx, params, body }) => equip.logEquipment(ctx, params.id, body));
+route.patch("/productions/:id", { summary: "Modifier une production non démarrée", tag: "Production", perm: "production.manage", schema: prod.productionPatchSchema }, async ({ ctx, params, body }) => prod.updateProduction(ctx, params.id, body));
+route.post("/productions/:id/plan", { summary: "Planifier un brouillon", tag: "Production", perm: "production.manage" }, async ({ ctx, params }) => prod.moveProduction(ctx, params.id, "plan"));
+route.post("/productions/:id/send-to-control", { summary: "Passer en contrôle qualité", tag: "Production", perm: ["production.manage", "quality.control"] }, async ({ ctx, params }) => prod.moveProduction(ctx, params.id, "control"));
 route.get("/recipes", { summary: "Recettes", tag: "Production", perm: "production.view" }, async ({ ctx, query }) => prod.listRecipes(ctx, query.get("all") === "1"));
 route.post("/recipes", { summary: "Créer une recette", tag: "Production", perm: "production.manage", schema: prod.recipeSchema }, async ({ ctx, body }) => prod.createRecipe(ctx, body));
 route.patch("/recipes/:id", { summary: "Modifier une recette", tag: "Production", perm: "production.manage", schema: prod.recipePatchSchema }, async ({ ctx, params, body }) => prod.updateRecipe(ctx, params.id, body));

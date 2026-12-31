@@ -17,7 +17,7 @@ async function call(method: string, path: string, opts: { cookie?: string; body?
   const res = await handleRequest(req, path.split("?")[0].split("/").filter(Boolean));
   return res;
 }
-const json = async (r: Response) => (await r.json()) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+const json = async (r: Response) => (await r.json()) as Record<string, any>;  
 async function login(email: string) {
   const r = await call("POST", "/auth/login", { body: { email, password: PASSWORD } });
   expect(r.status).toBe(200);

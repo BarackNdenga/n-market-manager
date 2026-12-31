@@ -5,7 +5,7 @@ import { useApi, qstr } from "@/lib/client";
 import { DataTable, PageHeader, Select, Spinner, StatusBadge } from "@/components/ui";
 import { fmtDate, fmtNum } from "@/lib/format";
 
-type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type R = Record<string, any>;  
 function Inner() {
   const router = useRouter(); const sp = useSearchParams();
   const [status, setStatus] = useState("");

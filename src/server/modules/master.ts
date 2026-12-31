@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { withTenant, type Tx } from "@/server/db/tx";
-import { customers, locations, pointsOfSale, products, suppliers } from "@/db/schema";
+import { customers, locations, pointsOfSale, products, productUnits, suppliers } from "@/db/schema";
 import { audit, badRequest, conflict, nextNumber, notFound, num, type Ctx } from "@/server/lib/core";
 
 const optStr = z.string().trim().nullish().transform((v) => (v ? v : null));
@@ -14,12 +14,14 @@ const productBase = z.object({
   category: optStr, kind: z.enum(["raw_material", "packaging", "semi_finished", "finished"]).default("finished"),
   photoUrl: optStr, description: optStr, unit: z.string().trim().min(1).default("unité"), packaging: optStr,
   purchasePrice: z.number().min(0).default(0), costPrice: z.number().min(0).default(0), salePrice: z.number().min(0).default(0),
-  minStock: z.number().min(0).default(0), storageConditions: optStr,
+  minStock: z.number().min(0).default(0), maxStock: z.number().min(0).default(0), storageConditions: optStr,
   shelfLifeDays: z.number().int().positive().nullish(), shelfLifeValidatedBy: optStr, shelfLifeValidatedAt: dateStr.nullish(),
   returnableSince: dateStr.nullish(),
   rotation: z.enum(["FEFO", "FIFO"]).default("FEFO"), targetMarginPct: z.number().min(0).lt(100).nullish(),
 });
+const MAX_BELOW_MIN = "Le stock maximum doit être supérieur au seuil minimum (0 = pas de maximum).";
 export const productSchema = productBase.superRefine((v, c) => {
+  if (v.maxStock > 0 && v.maxStock < v.minStock) c.addIssue({ code: "custom", path: ["maxStock"], message: MAX_BELOW_MIN });
   // Règle métier : jamais de durée de conservation sans validation par un responsable qualité
   if (v.shelfLifeDays && !v.shelfLifeValidatedBy) c.addIssue({ code: "custom", path: ["shelfLifeValidatedBy"], message: "Une durée de conservation exige le nom du responsable qualité qui l'a validée." });
   if (v.returnableSince && v.kind !== "packaging") c.addIssue({ code: "custom", path: ["returnableSince"], message: "Seul un emballage peut être consigné." });
@@ -29,25 +31,26 @@ export const productPatchSchema = productBase.partial().extend({ active: z.boole
 export async function listProducts(ctx: Ctx, q: { kind?: string; search?: string; all?: boolean }) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
-      select p.*, coalesce((select sum(m.qty) from stock_movements m where m.product_id = p.id), 0) as stock_qty
+      select p.*, coalesce((select sum(m.qty) from stock_movements m where m.product_id = p.id), 0) as stock_qty,
+        coalesce((select json_agg(json_build_object('unit', u.unit, 'factor', u.factor::float8) order by u.factor) from product_units u where u.product_id = p.id), '[]') as units
       from products p where p.tenant_id = ${ctx.tenantId} and (${q.all ?? false} or p.active = true)
         and (${q.kind ?? null}::text is null or p.kind = ${q.kind ?? null})
         and (${q.search ?? null}::text is null or p.name ilike ${"%" + (q.search ?? "") + "%"} or p.sku ilike ${"%" + (q.search ?? "") + "%"})
       order by p.name`);
     const items = (r.rows as Record<string, unknown>[]).map((x) => ({
       id: x.id, name: x.name, sku: x.sku, category: x.category, kind: x.kind, photoUrl: x.photo_url, description: x.description, unit: x.unit, packaging: x.packaging,
-      purchasePrice: num(x.purchase_price as string), costPrice: num(x.cost_price as string), salePrice: num(x.sale_price as string), minStock: num(x.min_stock as string),
+      purchasePrice: num(x.purchase_price as string), costPrice: num(x.cost_price as string), salePrice: num(x.sale_price as string), minStock: num(x.min_stock as string), maxStock: num(x.max_stock as string), units: x.units,
       storageConditions: x.storage_conditions, shelfLifeDays: x.shelf_life_days, shelfLifeValidatedBy: x.shelf_life_validated_by, shelfLifeValidatedAt: x.shelf_life_validated_at,
       returnableSince: x.returnable_since, rotation: x.rotation, targetMarginPct: x.target_margin_pct == null ? null : num(x.target_margin_pct as string), active: x.active, stockQty: num(x.stock_qty as string),
     }));
     if (ctx.role !== "marketer") return items;
-    return items.map(({ id, name, sku, category, kind, photoUrl, description, unit, packaging, salePrice, active }) =>
-      ({ id, name, sku, category, kind, photoUrl, description, unit, packaging, salePrice, active }));
+    return items.map(({ id, name, sku, category, kind, photoUrl, description, unit, units, packaging, salePrice, active }) =>
+      ({ id, name, sku, category, kind, photoUrl, description, unit, units, packaging, salePrice, active }));
   });
 }
 const prodVals = (i: Partial<z.infer<typeof productSchema>>) => {
   const o: Record<string, unknown> = { ...i };
-  for (const k of ["purchasePrice", "costPrice", "salePrice", "minStock", "targetMarginPct"]) if (k in o && o[k] != null) o[k] = String(o[k]);
+  for (const k of ["purchasePrice", "costPrice", "salePrice", "minStock", "maxStock", "targetMarginPct"]) if (k in o && o[k] != null) o[k] = String(o[k]);
   return o;
 };
 export async function createProduct(ctx: Ctx, i: z.infer<typeof productSchema>) {
@@ -55,6 +58,21 @@ export async function createProduct(ctx: Ctx, i: z.infer<typeof productSchema>) 
     const [p] = await tx.insert(products).values({ tenantId: ctx.tenantId, ...(prodVals(i) as object), name: i.name, sku: i.sku.toUpperCase() }).returning();
     await audit(tx, ctx, "create", "product", p.id, { sku: p.sku });
     return p;
+  });
+}
+export const productUnitsSchema = z.object({ units: z.array(z.object({ unit: z.string().trim().min(1, "Nom de l'unité requis").max(40), factor: z.number().positive("La quantité doit être positive") })).max(20) });
+/** Remplace les conversions d'un produit. Les opérations passées sont déjà enregistrées dans l'unité de base : elles ne changent pas. */
+export async function setProductUnits(ctx: Ctx, id: string, i: z.infer<typeof productUnitsSchema>) {
+  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const [p] = await tx.select().from(products).where(and(eq(products.id, id), eq(products.tenantId, ctx.tenantId))).for("update");
+    if (!p) throw notFound("Produit introuvable");
+    const names = i.units.map((u) => u.unit.toLowerCase());
+    if (names.includes(p.unit.toLowerCase())) throw badRequest(`« ${p.unit} » est déjà l'unité de base du produit.`);
+    if (new Set(names).size !== names.length) throw badRequest("Une unité ne peut être définie qu'une fois.");
+    await tx.delete(productUnits).where(eq(productUnits.productId, id));
+    if (i.units.length) await tx.insert(productUnits).values(i.units.map((u) => ({ tenantId: ctx.tenantId, productId: id, unit: u.unit, factor: String(u.factor) })));
+    await audit(tx, ctx, "units", "product", id, i);
+    return i.units;
   });
 }
 export async function updateProduct(ctx: Ctx, id: string, i: z.infer<typeof productPatchSchema>) {
@@ -65,6 +83,9 @@ export async function updateProduct(ctx: Ctx, id: string, i: z.infer<typeof prod
     const by = i.shelfLifeValidatedBy !== undefined ? i.shelfLifeValidatedBy : cur.shelfLifeValidatedBy;
     if (days && !by) throw badRequest("Une durée de conservation exige le nom du responsable qualité qui l'a validée.");
     if (i.returnableSince && (i.kind ?? cur.kind) !== "packaging") throw badRequest("Seul un emballage peut être consigné.");
+    const max = i.maxStock ?? num(cur.maxStock);
+    if (max > 0 && max < (i.minStock ?? num(cur.minStock))) throw badRequest(MAX_BELOW_MIN);
+    if (i.unit && i.unit !== cur.unit && (await tx.select({ id: productUnits.id }).from(productUnits).where(eq(productUnits.productId, id)).limit(1)).length) throw conflict("Supprimez d'abord les conversions de ce produit : elles sont exprimées dans son unité de base.");
     const patch = prodVals(i);
     if (typeof patch.sku === "string") patch.sku = patch.sku.toUpperCase();
     const [p] = await tx.update(products).set(patch).where(eq(products.id, id)).returning();

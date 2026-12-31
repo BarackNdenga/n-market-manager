@@ -3,6 +3,7 @@
  * Annulations et retours sont des opérations correctives traçables (jamais de suppression).
  */
 import { z } from "zod";
+import { toBaseUnits } from "./units";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { withTenant, type Tx } from "@/server/db/tx";
 import { customers, products, saleItemLots, saleItems, saleReturnItems, saleReturns, sales, payments } from "@/db/schema";
@@ -20,7 +21,7 @@ const paymentInput = z.object({ accountId: z.string().uuid(), amount: z.number()
 export const saleSchema = z.object({
   customerId: z.string().uuid().nullish(), posId: z.string().uuid().nullish(), marketerId: z.string().uuid().nullish(), saleDate: dateStr.optional(), currency: z.enum(["USD", "CDF"]).default("USD"),
   mode: z.enum(["sale", "order", "quote"]).default("sale"), validUntil: dateStr.optional(), notes: z.string().nullish(), discount: z.number().min(0).default(0),
-  items: z.array(z.object({ productId: z.string().uuid(), qty: z.number().positive(), unitPrice: z.number().min(0), discount: z.number().min(0).default(0) })).min(1, "Ajoutez au moins un produit"),
+  items: z.array(z.object({ productId: z.string().uuid(), qty: z.number().positive(), unit: z.string().nullish(), unitPrice: z.number().min(0), discount: z.number().min(0).default(0) })).min(1, "Ajoutez au moins un produit"),
   payment: paymentInput.optional(), idempotencyKey: z.string().optional(),
 });
 
@@ -52,7 +53,8 @@ export async function createSale(ctx: Ctx, i: z.infer<typeof saleSchema>) {
     if (inactive) throw badRequest(`« ${inactive.name} » ne peut pas être vendu (produit inactif ou matière/emballage).`);
 
     let lineSum = 0, lineDiscounts = 0;
-    const lines = i.items.map((x) => {
+    const entered = await toBaseUnits(tx, ctx.tenantId, i.items);
+    const lines = entered.map((x) => {
       const gross = round2(x.qty * x.unitPrice);
       if (x.discount > gross) throw badRequest("Une remise ne peut pas dépasser le montant de la ligne.");
       lineSum += gross - x.discount; lineDiscounts += x.discount;
@@ -69,7 +71,7 @@ export async function createSale(ctx: Ctx, i: z.infer<typeof saleSchema>) {
     // Remise réelle : remises saisies + écart avec le prix du catalogue (un prix abaissé à la main est aussi une remise).
     const maxDiscount = (await getConfig(tx, ctx.tenantId)).saleDiscountMaxPct;
     if (maxDiscount && !ctx.permissions.includes("sales.discount")) {
-      const reference = i.items.reduce((s, x) => s + x.qty * Math.max(x.unitPrice, num(prods.find((p) => p.id === x.productId)!.salePrice) * fx), 0);
+      const reference = entered.reduce((s, x) => s + x.qty * Math.max(x.unitPrice, num(prods.find((p) => p.id === x.productId)!.salePrice) * fx), 0);
       const pct = reference > 0 ? round2((1 - total / reference) * 100) : 0;
       if (pct > maxDiscount) throw forbidden(`Remise de ${pct} % : le maximum autorisé est ${maxDiscount} %. Demandez à un responsable.`);
     }
@@ -82,7 +84,7 @@ export async function createSale(ctx: Ctx, i: z.infer<typeof saleSchema>) {
       total: String(total), balance: String(total), notes: i.notes ?? null, createdBy: ctx.userId,
     }).returning();
     await tx.insert(saleItems).values(lines.map((l) => ({
-      tenantId: ctx.tenantId, saleId: s.id, productId: l.productId, qty: String(l.qty), unitPrice: String(l.unitPrice), discount: String(l.discount), lineTotal: String(l.lineTotal),
+      tenantId: ctx.tenantId, saleId: s.id, productId: l.productId, qty: String(l.qty), unitPrice: String(l.unitPrice), enteredUnit: l.enteredUnit, enteredQty: l.enteredQty, discount: String(l.discount), lineTotal: String(l.lineTotal),
     })));
     let result: { id: string; number: string; invoiceNumber?: string | null; status: string } = { id: s.id, number, status };
     if (i.mode === "sale") {
@@ -373,7 +375,7 @@ export async function getSale(ctx: Ctx, id: string) {
     const [s] = await tx.select().from(sales).where(and(eq(sales.id, id), eq(sales.tenantId, ctx.tenantId)));
     if (!s || !ownsSale(ctx, s)) throw notFound("Vente introuvable");
     const items = await tx.execute(sql`
-      select i.id, i.product_id, i.qty, i.unit_price, i.discount, i.line_total, i.unit_cost, i.returned_qty, p.name as product_name, p.unit, p.sku,
+      select i.id, i.product_id, i.qty, i.unit_price, i.entered_unit, i.entered_qty, i.discount, i.line_total, i.unit_cost, i.returned_qty, p.name as product_name, p.unit, p.sku,
         coalesce((select json_agg(json_build_object('lotNumber', l.lot_number, 'qty', sl.qty, 'expiry', l.expiry_date)) from sale_item_lots sl join lots l on l.id = sl.lot_id where sl.sale_item_id = i.id), '[]') as lots
       from sale_items i join products p on p.id = i.product_id where i.sale_id = ${id} order by p.name`);
     const pays = await tx.execute(sql`select p.id, p.reference, p.direction, p.amount, p.currency, p.method, p.payment_date, p.status, a.name as account_name from payments p join accounts a on a.id = p.account_id where p.sale_id = ${id} order by p.created_at`);
