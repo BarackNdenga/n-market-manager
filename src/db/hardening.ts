@@ -91,7 +91,18 @@ ALTER TABLE sale_items DROP CONSTRAINT IF EXISTS si_qty;
 ALTER TABLE sale_items ADD CONSTRAINT si_qty CHECK (qty > 0 AND returned_qty >= 0 AND returned_qty <= qty);
 `;
 
+const DEADLOCK = "40P01";
+/** L'entretien automatique de PostgreSQL peut verrouiller les mêmes tables : la transaction, annulée en entier, est alors recommencée. */
 export async function applyHardening(pool: Pool): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try { return await applyOnce(pool); } catch (e) {
+      if ((e as { code?: string }).code !== DEADLOCK || attempt >= 5) throw e;
+      await new Promise((r) => setTimeout(r, attempt * 200));
+    }
+  }
+}
+
+async function applyOnce(pool: Pool): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
