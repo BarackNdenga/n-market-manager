@@ -11,3 +11,4 @@ test-results/
 !.env.hostinger.example
 .bootstrap.env
 backups/
+/deploy/dist/
