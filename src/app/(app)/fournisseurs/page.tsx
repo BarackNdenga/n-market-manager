@@ -39,7 +39,7 @@ export default function SuppliersPage() {
         { key: "active", label: "Statut", render: (s) => <Badge tone={s.active ? "green" : "gray"}>{s.active ? "Actif" : "Inactif"}</Badge> },
         { key: "a", label: "", align: "right", render: (s) => manage && <Button size="sm" variant="ghost" onClick={(e) => { e.stopPropagation(); setEdit(s); }} aria-label="Modifier"><Pencil className="h-4 w-4" /></Button> },
       ]} />
-      <FormModal open={!!edit} onClose={() => setEdit(null)} title={edit === "new" ? "Nouveau fournisseur" : "Modifier le fournisseur"} fields={edit && edit !== "new" ? [...fields, { name: "active", label: "Fournisseur actif", type: "checkbox" }] : fields}
+      <FormModal clearable={edit !== "new"} open={!!edit} onClose={() => setEdit(null)} title={edit === "new" ? "Nouveau fournisseur" : "Modifier le fournisseur"} fields={edit && edit !== "new" ? [...fields, { name: "active", label: "Fournisseur actif", type: "checkbox" }] : fields}
         initial={edit && edit !== "new" ? edit : { paymentTermsDays: 0 }}
         onSubmit={async (v) => { if (edit === "new") await api("/suppliers", { body: v }); else await api(`/suppliers/${(edit as S).id}`, { method: "PATCH", body: v }); toast("Fournisseur enregistré"); reload(); }} />
       <Detail id={detail} onClose={() => setDetail(null)} />

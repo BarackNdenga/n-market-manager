@@ -1,30 +1,32 @@
 /**
- * Tableau de bord, rapports tabulaires et notifications.
+ * Tableau de bord et rapports tabulaires.
  * Définitions (uniques pour toute l'application, pour garantir la cohérence des chiffres) :
- *  - Chiffre d'affaires = Σ (total − retours) des ventes validées, converti en USD (taux du document)
+ *  - Chiffre d'affaires = Σ (total − retours − taxes) des ventes validées, converti en USD (taux du document)
  *  - Coût des ventes (CMV) = Σ coût des lots vendus − coût des retours remis en stock
  *  - Marge brute = CA − CMV ; Marge sur coût variable = CA − coûts variables des lots vendus
  *  - Charges d'exploitation = dépenses validées non imputées à la production + pertes de stock + commissions, impôts et amortissements
  *  - Résultat net = marge brute − charges d'exploitation
  */
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
+import { tenants } from "@/db/schema";
 import { withTenant, type Tx } from "@/server/db/tx";
-import { notifications, tenants } from "@/db/schema";
-import { eq, and, desc, inArray } from "drizzle-orm";
-import { num, round2, today, type Ctx } from "@/server/lib/core";
-import { FX_LABEL } from "./accounting";
+import { forbidden, notFound, num, round2, today, type Ctx } from "@/server/lib/core";
+import { FX_LABEL, lockedUntil } from "./accounting";
 import { marginBreakdown } from "@/lib/cost-engine";
-import { EXPENSE_CATEGORIES } from "@/lib/format";
+import { EXPENSE_CATEGORIES, FIN_KIND_LABELS } from "@/lib/format";
 import { listAccounts } from "./finance";
 import { expiringLots, stockLevels } from "./stock";
 import { posPerformance } from "./pos";
+import { centerReport, type ReportFilters } from "./analysis";
+import { ACTIVITIES, REPORTS } from "@/lib/reports";
+export type { ReportFilters };
 
 type Row = Record<string, unknown>;
 const n = (v: unknown) => num(v as string);
 
 export async function periodResult(tx: Tx, tenantId: string, from: string, to: string) {
   const rev = await tx.execute(sql`
-    select coalesce(sum((total - returned_total) / fx_rate), 0) as revenue, count(*)::int as cnt,
+    select coalesce(sum(net_revenue / fx_rate), 0) as revenue, count(*)::int as cnt,
       coalesce(sum(cost_total), 0) as cost
     from sales where tenant_id = ${tenantId} and status = 'validated' and sale_date between ${from}::date and ${to}::date`);
   const ret = await tx.execute(sql`
@@ -70,7 +72,7 @@ export async function periodResult(tx: Tx, tenantId: string, from: string, to: s
 
 export async function dashboard(ctx: Ctx, from: string, to: string) {
   const accountsList = await listAccounts(ctx);
-  const alerts = (await stockLevels(ctx, {})).filter((s) => s.alert);
+  const levels = await stockLevels(ctx, {}); const alerts = levels.filter((s) => s.alert);
   const pos = await posPerformance(ctx, { from, to });
   const [t] = await withTenant(ctx.tenantId, ctx.workspaceId, (tx) => tx.select().from(tenants).where(eq(tenants.id, ctx.tenantId)));
   const expiring = await expiringLots(ctx, t?.expiryAlertDays ?? 30);
@@ -86,7 +88,16 @@ export async function dashboard(ctx: Ctx, from: string, to: string) {
     const [prodTot] = await one(sql`select coalesce(sum(sellable_qty), 0) as v from productions where tenant_id = ${ctx.tenantId} and status in ('completed','quality_control','controlled') and completed_at between ${from}::date and ${to}::date`);
     const [pend] = await one(sql`select count(*)::int as c from sales where tenant_id = ${ctx.tenantId} and status = 'order'`);
     const [act] = await one(sql`select count(*)::int as c from beneficiaries where tenant_id = ${ctx.tenantId} and status = 'active'`);
-    const salesByDay = await one(sql`select sale_date as day, sum((total - returned_total) / fx_rate) as revenue, count(*)::int as count from sales where tenant_id = ${ctx.tenantId} and status = 'validated' and sale_date between ${from}::date and ${to}::date group by sale_date order by sale_date`);
+    const D = today(), week = sql`date_trunc('week', ${D}::date)`;
+    const [rev] = await one(sql`select coalesce(sum(net_revenue / fx_rate) filter (where sale_date = ${D}::date), 0) as d, coalesce(sum(net_revenue / fx_rate) filter (where sale_date >= ${week}), 0) as w, coalesce(sum(net_revenue / fx_rate) filter (where sale_date >= date_trunc('month', ${D}::date)), 0) as m, coalesce(sum(net_revenue / fx_rate) filter (where sale_date >= date_trunc('year', ${D}::date)), 0) as y,
+      count(*) filter (where balance > 0)::int as unpaid from sales where tenant_id = ${ctx.tenantId} and status = 'validated' and sale_date <= ${D}::date`);
+    const [prod] = await one(sql`select count(*) filter (where status in ('in_progress', 'waiting_materials', 'quality_control'))::int as running, count(*) filter (where status in ('completed', 'controlled') and completed_at between ${from}::date and ${to}::date)::int as done,
+      count(*) filter (where status = 'cancelled' and planned_date between ${from}::date and ${to}::date)::int as cancelled, coalesce(sum(total_cost) filter (where completed_at between ${from}::date and ${to}::date and status <> 'cancelled'), 0) as cost, coalesce(sum(loss_qty) filter (where completed_at between ${from}::date and ${to}::date and status <> 'cancelled'), 0) as loss,
+      avg(yield_pct) filter (where completed_at between ${from}::date and ${to}::date and status <> 'cancelled') as yield from productions where tenant_id = ${ctx.tenantId}`);
+    const [flow] = await one(sql`select coalesce(sum(amount / fx_rate) filter (where amount > 0), 0) as received, coalesce(-sum(amount / fx_rate) filter (where amount < 0), 0) as spent from fin_transactions where tenant_id = ${ctx.tenantId} and kind not in ('transfer_in', 'transfer_out') and tx_date between ${from}::date and ${to}::date`);
+    const [books] = await one(sql`select coalesce(sum(l.debit - l.credit) filter (where l.account_code like '6%' or l.account_code ~ '^8[1357]'), 0) as charges, coalesce(sum(l.credit - l.debit) filter (where l.account_code like '7%' or l.account_code ~ '^8[2468]'), 0) as products from journal_lines l join journal_entries e on e.id = l.entry_id where l.tenant_id = ${ctx.tenantId} and e.source_type is distinct from 'fiscal_year' and e.entry_date between ${from}::date and ${to}::date`);
+    const closed = await lockedUntil(tx, ctx.tenantId);
+    const salesByDay = await one(sql`select sale_date as day, sum(net_revenue / fx_rate) as revenue, count(*)::int as count from sales where tenant_id = ${ctx.tenantId} and status = 'validated' and sale_date between ${from}::date and ${to}::date group by sale_date order by sale_date`);
     const expCat = await one(sql`select category, sum(amount / fx_rate) as total from expenses where tenant_id = ${ctx.tenantId} and status = 'validated' and expense_date between ${from}::date and ${to}::date group by category order by total desc`);
     const monthly = await one(sql`
       select to_char(m, 'YYYY-MM') as month from generate_series(date_trunc('month', ${to}::date) - interval '5 months', date_trunc('month', ${to}::date), interval '1 month') m`);
@@ -98,8 +109,8 @@ export async function dashboard(ctx: Ctx, from: string, to: string) {
       profitByMonth.push({ month: m.month, revenue: r.revenue, profit: r.netResult });
     }
     const prodPerf = await one(sql`
-      select p.name, sum((si.qty - si.returned_qty)) as qty, sum(si.line_total / s.fx_rate) as revenue,
-        sum(si.line_total / s.fx_rate) - sum((si.qty - si.returned_qty) * si.unit_cost) as margin
+      select p.name, sum((si.qty - si.returned_qty)) as qty, sum(si.line_total * (si.qty - si.returned_qty) / si.qty * (s.total - s.tax_total) / nullif(s.subtotal, 0) / s.fx_rate) as revenue,
+        sum(si.line_total * (si.qty - si.returned_qty) / si.qty * (s.total - s.tax_total) / nullif(s.subtotal, 0) / s.fx_rate) - sum((si.qty - si.returned_qty) * si.unit_cost) as margin
       from sale_items si join sales s on s.id = si.sale_id join products p on p.id = si.product_id
       where s.tenant_id = ${ctx.tenantId} and s.status = 'validated' and s.sale_date between ${from}::date and ${to}::date group by p.id order by revenue desc limit 8`);
     const prodByDay = await one(sql`select completed_at as day, sum(sellable_qty) as qty from productions where tenant_id = ${ctx.tenantId} and status in ('completed','quality_control','controlled') and completed_at between ${from}::date and ${to}::date group by completed_at order by completed_at`);
@@ -116,6 +127,11 @@ export async function dashboard(ctx: Ctx, from: string, to: string) {
         cash: round2(sumBy("cash")), bank: round2(sumBy("bank")), mobileMoney: round2(sumBy("mobile_money")), stockValue: round2(n(stockVal.v)),
         salesCount: res.salesCount, customers: Number(custs.c), receivables: round2(n(recv.v)), payables: round2(n(pay.v)),
         stockAlerts: alerts.length, expiring: expiring.length, production: n(prodTot.v), pendingOrders: Number(pend.c), activeBeneficiaries: Number(act.c),
+        revenueDay: round2(n(rev.d)), revenueWeek: round2(n(rev.w)), revenueMonth: round2(n(rev.m)), revenueYear: round2(n(rev.y)), unpaidInvoices: Number(rev.unpaid),
+        productionsRunning: Number(prod.running), productionsDone: Number(prod.done), productionsCancelled: Number(prod.cancelled), productionCost: round2(n(prod.cost)), productionLoss: n(prod.loss), productionYield: prod.yield == null ? null : round2(n(prod.yield)),
+        received: round2(n(flow.received)), spent: round2(n(flow.spent)), outOfStock: levels.filter((s) => s.totalQty <= 0).length, rawMaterials: round2(levels.filter((s) => s.kind === "raw_material").reduce((s, x) => s + x.value, 0)),
+      },
+      accounting: { charges: round2(n(books.charges)), products: round2(n(books.products)), result: round2(n(books.products) - n(books.charges)), closedUntil: closed,
       },
       margins: res,
       profitObjective: { monthlyTarget: num(t?.profitTarget), monthResult: monthRes.netResult, monthRevenue: monthRes.revenue },
@@ -135,19 +151,32 @@ export async function dashboard(ctx: Ctx, from: string, to: string) {
 
 // ───────────── Rapports tabulaires ─────────────
 export type ReportColumn = { key: string; label: string; type: "text" | "money" | "num" | "date" };
-export type ReportData = { type: string; title: string; subtitle: string; columns: ReportColumn[]; rows: Row[]; totals?: Row };
+export type ReportData = { type: string; title: string; subtitle: string; columns: ReportColumn[]; rows: Row[]; totals?: Row; /** Devise des colonnes « money » (USD par défaut). */ currency?: string };
 
-const TITLES: Record<string, string> = {
-  summary: "Synthèse de la période", sales: "Rapport des ventes", purchases: "Rapport des achats", stock: "Rapport des stocks", production: "Rapport de production", losses: "Rapport des pertes",
-  finance: "Rapport financier (mouvements de trésorerie)", customers: "Rapport clients", suppliers: "Rapport fournisseurs", pos: "Rapport des points de vente", traceability: "Rapport de traçabilité (lots)", training: "Rapport formations et accompagnements",
-};
-export const REPORT_TYPES = Object.keys(TITLES);
+export const REPORT_TYPES = REPORTS.map((r) => r.key);
 const C = (key: string, label: string, type: ReportColumn["type"] = "text"): ReportColumn => ({ key, label, type });
 
-export async function buildReport(ctx: Ctx, type: string, from: string, to: string): Promise<ReportData> {
-  const subtitle = `Période du ${from.split("-").reverse().join("/")} au ${to.split("-").reverse().join("/")} — montants en USD (devise de base) sauf mention contraire`;
-  const base = { type, title: TITLES[type] ?? type, subtitle };
+/** Rappelle les filtres dans l'en-tête, pour qu'un document exporté se lise seul. */
+async function describeFilters(tx: Tx, ctx: Ctx, allowed: string[], f: ReportFilters) {
+  const out: string[] = [];
+  if (f.productId && allowed.includes("product")) out.push(`produit : ${((await tx.execute(sql`select name from products where id = ${f.productId}`)).rows[0] as Row | undefined)?.name ?? "inconnu"}`);
+  if (f.posId && allowed.includes("pos")) out.push(`établissement : ${f.posId === "warehouse" ? "entrepôt / comptoir" : ((await tx.execute(sql`select name from points_of_sale where id = ${f.posId}`)).rows[0] as Row | undefined)?.name ?? "inconnu"}`);
+  if (f.activity && allowed.includes("activity")) out.push(`activité : ${ACTIVITIES[f.activity]}`);
+  return out.length ? ` — ${out.join(", ")}` : "";
+}
+
+export async function buildReport(ctx: Ctx, type: string, from: string, to: string, f: ReportFilters = {}): Promise<ReportData> {
+  const def = REPORTS.find((r) => r.key === type); if (!def) throw notFound("Type de rapport inconnu.");
+  if (!def.perms.some((p) => ctx.permissions.includes(p))) throw forbidden("Ce rapport demande un droit que votre rôle n'a pas.");
+  const fr = (d: string) => d.split("-").reverse().join("/");
+  const when = def.now ? `Situation au ${fr(today())}` : `Période du ${fr(from)} au ${fr(to)}`;
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
+    const applied = await describeFilters(tx, ctx, def.filters, f);
+    const subtitle = `${when} — montants en ${f.currency && def.filters.includes("currency") ? `${f.currency}, sans conversion` : "USD (devise de base) sauf mention contraire"}${applied}`;
+    const base = { type, title: def.label, subtitle };
+    const cur = (col: string) => (f.currency ? sql`and ${sql.raw(col)} = ${f.currency}` : sql``), product = (col: string) => (f.productId ? sql`and ${sql.raw(col)} = ${f.productId}` : sql``);
+    const usd = f.currency ? sql`1` : sql`s.fx_rate`;
+    const own = await centerReport(tx, ctx, type, from, to, f, base); if (own) return own;
     const q = async (s: ReturnType<typeof sql>) => (await tx.execute(s)).rows as Row[];
     const sumRows = (rows: Row[], keys: string[]) => Object.fromEntries(keys.map((k) => [k, round2(rows.reduce((s, r) => s + n(r[k]), 0))]));
     switch (type) {
@@ -166,45 +195,45 @@ export async function buildReport(ctx: Ctx, type: string, from: string, to: stri
       case "sales": {
         const rows = await q(sql`
           select s.sale_date as date, coalesce(s.invoice_number, s.number) as number, coalesce(c.name, 'Comptoir') as customer, coalesce(p.name, 'Entrepôt') as pos, s.status,
-            round(s.total / s.fx_rate, 2) as total_usd, round(s.returned_total / s.fx_rate, 2) as returned_usd, round((s.total - s.returned_total) / s.fx_rate, 2) as net_usd,
-            round(s.paid / s.fx_rate, 2) as paid_usd, round(s.balance / s.fx_rate, 2) as balance_usd
+            round(s.total / ${usd}, 2) as total_usd, round(s.returned_total / ${usd}, 2) as returned_usd, round((s.tax_total - s.returned_tax) / ${usd}, 2) as tax_usd, round(s.net_revenue / ${usd}, 2) as net_usd,
+            round(s.paid / ${usd}, 2) as paid_usd, round(s.balance / ${usd}, 2) as balance_usd
           from sales s left join customers c on c.id = s.customer_id left join points_of_sale p on p.id = s.pos_id
-          where s.tenant_id = ${ctx.tenantId} and s.status in ('validated','cancelled') and s.sale_date between ${from}::date and ${to}::date order by s.sale_date, s.number`);
+          where s.tenant_id = ${ctx.tenantId} and s.status in ('validated','cancelled') and s.sale_date between ${from}::date and ${to}::date ${cur("s.currency")} ${f.posId === "warehouse" ? sql`and s.pos_id is null` : f.posId ? sql`and s.pos_id = ${f.posId}` : sql``} order by s.sale_date, s.number`);
         const valid = rows.filter((r) => r.status === "validated");
-        return { ...base, columns: [C("date", "Date", "date"), C("number", "Facture"), C("customer", "Client"), C("pos", "Point de vente"), C("status", "Statut"), C("total_usd", "Total", "money"), C("returned_usd", "Retours", "money"), C("net_usd", "Net", "money"), C("paid_usd", "Payé", "money"), C("balance_usd", "Reste dû", "money")], rows, totals: { number: "TOTAL (ventes validées)", ...sumRows(valid, ["total_usd", "returned_usd", "net_usd", "paid_usd", "balance_usd"]) } };
+        return { ...base, currency: f.currency, columns: [C("date", "Date", "date"), C("number", "Facture"), C("customer", "Client"), C("pos", "Point de vente"), C("status", "Statut"), C("total_usd", "Total", "money"), C("returned_usd", "Retours", "money"), C("tax_usd", "Taxes", "money"), C("net_usd", "Net hors taxes", "money"), C("paid_usd", "Payé", "money"), C("balance_usd", "Reste dû", "money")], rows, totals: { number: "TOTAL (ventes validées)", ...sumRows(valid, ["total_usd", "returned_usd", "tax_usd", "net_usd", "paid_usd", "balance_usd"]) } };
       }
       case "purchases": {
         const rows = await q(sql`
-          select rc.receipt_date as date, rc.number, s.name as supplier, p.name as product, i.qty, round(i.unit_price / o.fx_rate, 4) as unit_usd, round(i.qty * i.unit_price / o.fx_rate, 2) as amount_usd
+          select rc.receipt_date as date, rc.number, s.name as supplier, p.name as product, i.qty, round(i.unit_price / ${f.currency ? sql`1` : sql`o.fx_rate`}, 4) as unit_usd, round(i.qty * i.unit_price / ${f.currency ? sql`1` : sql`o.fx_rate`}, 2) as amount_usd
           from purchase_receipt_items i join purchase_receipts rc on rc.id = i.receipt_id join purchase_orders o on o.id = rc.order_id join suppliers s on s.id = rc.supplier_id join products p on p.id = i.product_id
-          where rc.tenant_id = ${ctx.tenantId} and rc.receipt_date between ${from}::date and ${to}::date order by rc.receipt_date, rc.number`);
-        return { ...base, columns: [C("date", "Date", "date"), C("number", "Réception"), C("supplier", "Fournisseur"), C("product", "Produit"), C("qty", "Quantité", "num"), C("unit_usd", "Prix unitaire", "money"), C("amount_usd", "Montant", "money")], rows, totals: { number: "TOTAL", ...sumRows(rows, ["amount_usd"]) } };
+          where rc.tenant_id = ${ctx.tenantId} and rc.receipt_date between ${from}::date and ${to}::date ${cur("o.currency")} ${product("i.product_id")} order by rc.receipt_date, rc.number`);
+        return { ...base, currency: f.currency, columns: [C("date", "Date", "date"), C("number", "Réception"), C("supplier", "Fournisseur"), C("product", "Produit"), C("qty", "Quantité", "num"), C("unit_usd", "Prix unitaire", "money"), C("amount_usd", "Montant", "money")], rows, totals: { number: "TOTAL", ...sumRows(rows, ["amount_usd"]) } };
       }
       case "stock": {
         const lv = await stockLevels(ctx, {});
         const rows: Row[] = lv.map((x) => ({ product: x.name, sku: x.sku, kind: x.kind, warehouse: x.warehouseQty, pos: x.posQty, total: x.totalQty, min: x.minStock, value: x.value, status: x.alert ? "ALERTE" : "OK" }));
-        return { ...base, subtitle: `Situation au ${today().split("-").reverse().join("/")} — valeur en USD`, columns: [C("product", "Produit"), C("sku", "SKU"), C("kind", "Type"), C("warehouse", "Entrepôt", "num"), C("pos", "Points de vente", "num"), C("total", "Total", "num"), C("min", "Seuil", "num"), C("value", "Valeur", "money"), C("status", "État")], rows, totals: { product: "TOTAL", ...sumRows(rows, ["value"]) } };
+        return { ...base, columns: [C("product", "Produit"), C("sku", "SKU"), C("kind", "Type"), C("warehouse", "Entrepôt", "num"), C("pos", "Points de vente", "num"), C("total", "Total", "num"), C("min", "Seuil", "num"), C("value", "Valeur", "money"), C("status", "État")], rows, totals: { product: "TOTAL", ...sumRows(rows, ["value"]) } };
       }
       case "production": {
         const rows = await q(sql`
           select pr.completed_at as date, pr.number, pr.lot_number, p.name as product, pr.planned_qty as planned, pr.obtained_qty as obtained, pr.sellable_qty as sellable, pr.loss_qty as loss, pr.yield_pct as yield,
             round(pr.total_cost, 2) as total_cost, round(pr.unit_cost, 4) as unit_cost, pr.status
           from productions pr join products p on p.id = pr.product_id
-          where pr.tenant_id = ${ctx.tenantId} and pr.status not in ('draft','planned','waiting_materials','cancelled') and coalesce(pr.completed_at, pr.planned_date) between ${from}::date and ${to}::date order by pr.completed_at, pr.number`);
+          where pr.tenant_id = ${ctx.tenantId} and pr.status not in ('draft','planned','waiting_materials','cancelled') and coalesce(pr.completed_at, pr.planned_date) between ${from}::date and ${to}::date ${product("pr.product_id")} order by pr.completed_at, pr.number`);
         return { ...base, columns: [C("date", "Date", "date"), C("number", "N°"), C("lot_number", "Lot"), C("product", "Produit"), C("planned", "Prévu", "num"), C("obtained", "Obtenu", "num"), C("sellable", "Commercialisable", "num"), C("loss", "Pertes", "num"), C("yield", "Rendement %", "num"), C("total_cost", "Coût total", "money"), C("unit_cost", "Coût unitaire", "money"), C("status", "Statut")], rows, totals: { number: "TOTAL", ...sumRows(rows, ["sellable", "loss", "total_cost"]) } };
       }
       case "losses": {
         const rows = await q(sql`
           select m.movement_date as date, p.name as product, l.lot_number, m.type, m.qty, round(m.qty * m.unit_cost, 2) as value, m.reason
           from stock_movements m join products p on p.id = m.product_id join lots l on l.id = m.lot_id
-          where m.tenant_id = ${ctx.tenantId} and m.type in ('loss','adjustment','inventory') and m.qty < 0 and m.movement_date between ${from}::date and ${to}::date order by m.movement_date`);
+          where m.tenant_id = ${ctx.tenantId} and m.type in ('loss','adjustment','inventory') and m.qty < 0 and m.movement_date between ${from}::date and ${to}::date ${product("m.product_id")} order by m.movement_date`);
         return { ...base, columns: [C("date", "Date", "date"), C("product", "Produit"), C("lot_number", "Lot"), C("type", "Type"), C("qty", "Quantité", "num"), C("value", "Valeur", "money"), C("reason", "Motif")], rows, totals: { product: "TOTAL", ...sumRows(rows, ["value"]) } };
       }
       case "finance": {
-        const rows = await q(sql`
+        const rows = (await q(sql`
           select t.tx_date as date, t.reference, a.name as account, t.kind, t.amount, t.currency, t.description
           from fin_transactions t join accounts a on a.id = t.account_id
-          where t.tenant_id = ${ctx.tenantId} and t.tx_date between ${from}::date and ${to}::date order by t.tx_date, t.created_at`);
+          where t.tenant_id = ${ctx.tenantId} and t.tx_date between ${from}::date and ${to}::date ${cur("t.currency")} order by t.tx_date, t.created_at`)).map((r) => ({ ...r, kind: FIN_KIND_LABELS[String(r.kind)] ?? r.kind }));
         return { ...base, subtitle, columns: [C("date", "Date", "date"), C("reference", "Référence"), C("account", "Compte"), C("kind", "Nature"), C("amount", "Montant", "num"), C("currency", "Devise"), C("description", "Description")], rows };
       }
       case "customers": {
@@ -232,7 +261,7 @@ export async function buildReport(ctx: Ctx, type: string, from: string, to: stri
             coalesce((select sum(sil.qty - sil.returned_qty) from sale_item_lots sil join sales sa on sa.id = sil.sale_id where sil.lot_id = l.id and sa.status = 'validated'), 0) as sold,
             coalesce((select sum(m.qty) from stock_movements m where m.lot_id = l.id), 0) as remaining, l.quality_status as quality
           from lots l join products p on p.id = l.product_id left join suppliers s on s.id = l.supplier_id left join productions pr on pr.id = l.production_id
-          where l.tenant_id = ${ctx.tenantId} and l.received_at between ${from}::date and ${to}::date order by l.received_at, l.lot_number`);
+          where l.tenant_id = ${ctx.tenantId} and l.received_at between ${from}::date and ${to}::date ${product("l.product_id")} order by l.received_at, l.lot_number`);
         return { ...base, columns: [C("lot_number", "Lot"), C("product", "Produit"), C("kind", "Origine du lot"), C("origin", "Fournisseur / responsable"), C("date", "Date", "date"), C("expiry", "Péremption", "date"), C("produced", "Qté initiale", "num"), C("sold", "Vendu", "num"), C("remaining", "Restant", "num"), C("quality", "Qualité")], rows };
       }
       case "training": {
@@ -246,56 +275,6 @@ export async function buildReport(ctx: Ctx, type: string, from: string, to: stri
       default:
         throw new Error(`Type de rapport inconnu : ${type}`);
     }
-  });
-}
-
-// ───────────── Notifications ─────────────
-export async function refreshNotifications(ctx: Ctx) {
-  const canSeeStock = ctx.permissions.includes("stock.view");
-  const canSeeTraining = ctx.permissions.includes("training.view");
-  const canSeeSupplierInvoices = ctx.permissions.includes("purchases.view") || ctx.permissions.includes("finance.view");
-  const levels = canSeeStock ? await stockLevels(ctx, {}) : [];
-  const lv = levels.filter((s) => s.alert);
-  const canSeeProduction = ctx.permissions.includes("production.view");
-  const [t] = canSeeStock ? await withTenant(ctx.tenantId, ctx.workspaceId, (tx) => tx.select().from(tenants).where(eq(tenants.id, ctx.tenantId))) : [undefined];
-  const exp = canSeeStock ? await expiringLots(ctx, t?.expiryAlertDays ?? 30) : [];
-  await withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
-    const items: { dedupeKey: string; type: string; severity: string; title: string; body: string; link: string }[] = [];
-    for (const s of lv) items.push({ dedupeKey: `low:${s.id}:${today()}`, type: "stock", severity: "danger", title: `Stock bas : ${s.name}`, body: `Disponible ${s.totalQty} ${s.unit} (seuil ${s.minStock}).`, link: "/stocks" });
-    for (const s of levels.filter((x) => x.over)) items.push({ dedupeKey: `over:${s.id}:${today()}`, type: "stock", severity: "info", title: `Stock au-dessus du maximum : ${s.name}`, body: `Disponible ${s.totalQty} ${s.unit} (maximum ${s.maxStock}).`, link: "/stocks" });
-    if (canSeeProduction) {
-      const due = await tx.execute(sql`select id, name, next_maintenance::text as d from equipment where tenant_id = ${ctx.tenantId} and active and next_maintenance <= ${today()}::date`);
-      for (const e of due.rows as Row[]) items.push({ dedupeKey: `maint:${e.id}:${e.d}`, type: "equipment", severity: "warning", title: `Entretien à faire : ${e.name}`, body: `Prévu le ${String(e.d).split("-").reverse().join("/")}`, link: "/production" });
-    }
-    for (const l of exp) items.push({ dedupeKey: `exp:${l.id}:${l.expired ? "x" : "w"}`, type: "expiry", severity: l.expired ? "danger" : "warning", title: `${l.expired ? "Lot périmé" : "Péremption proche"} : ${l.productName}`, body: `Lot ${l.lotNumber} — ${l.expiryDate} (${l.balance} ${l.unit} en stock).`, link: `/tracabilite/${l.id}` });
-    if (canSeeTraining) {
-      const sess = await tx.execute(sql`select id, title, session_date, start_time from training_sessions where tenant_id = ${ctx.tenantId} and status = 'planned' and session_date between ${today()}::date and (${today()}::date + 2)`);
-      for (const s of sess.rows as Row[]) items.push({ dedupeKey: `sess:${s.id}`, type: "training", severity: "info", title: `Rappel de séance : ${s.title}`, body: `Le ${String(s.session_date).slice(0, 10).split("-").reverse().join("/")} ${s.start_time ?? ""}`, link: "/accompagnements" });
-    }
-    if (canSeeSupplierInvoices) {
-      const due = await tx.execute(sql`select i.id, i.number, i.due_date, s.name from supplier_invoices i join suppliers s on s.id = i.supplier_id where i.tenant_id = ${ctx.tenantId} and i.total > i.paid and i.due_date < ${today()}::date`);
-      for (const d of due.rows as Row[]) items.push({ dedupeKey: `due:${d.id}`, type: "debt", severity: "warning", title: `Facture fournisseur échue : ${d.number}`, body: `${d.name} — échéance ${String(d.due_date).slice(0, 10).split("-").reverse().join("/")}`, link: "/achats" });
-    }
-    if (items.length) await tx.insert(notifications).values(items.map((i) => ({ tenantId: ctx.tenantId, ...i }))).onConflictDoNothing();
-  });
-}
-export async function listNotifications(ctx: Ctx) {
-  await refreshNotifications(ctx);
-  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
-    const visibleTypes = [
-      ...(ctx.permissions.includes("stock.view") ? ["stock", "expiry"] : []),
-      ...(ctx.permissions.includes("training.view") ? ["training"] : []),
-      ...(ctx.permissions.includes("production.view") ? ["equipment"] : []),
-      ...(ctx.permissions.includes("purchases.view") || ctx.permissions.includes("finance.view") ? ["debt"] : []),
-    ];
-    const rows = visibleTypes.length ? await tx.select().from(notifications).where(and(eq(notifications.tenantId, ctx.tenantId), inArray(notifications.type, visibleTypes))).orderBy(desc(notifications.createdAt)).limit(40) : [];
-    return { items: rows, unread: rows.filter((r) => !r.read).length };
-  });
-}
-export async function markNotificationsRead(ctx: Ctx, id?: string) {
-  return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
-    await tx.update(notifications).set({ read: true }).where(id ? and(eq(notifications.tenantId, ctx.tenantId), eq(notifications.id, id)) : eq(notifications.tenantId, ctx.tenantId));
-    return { ok: true };
   });
 }
 

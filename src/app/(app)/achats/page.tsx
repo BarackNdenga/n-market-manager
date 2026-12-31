@@ -94,7 +94,7 @@ function OrderDetail({ id, onClose, done }: { id: string | null; onClose: () => 
               </div>
               <p className="mt-2 text-xs text-slate-600">La validation de la réception augmente le stock, crée les lots fournisseurs et génère la dette fournisseur (facture).</p>
               <div className="mt-3 flex flex-wrap gap-2"><Button loading={busy} onClick={receive}><PackageCheck className="h-4 w-4" />Valider la réception</Button>
-                {o.status === "ordered" && <Button variant="danger" onClick={() => setCancel(true)}><Ban className="h-4 w-4" />Annuler la commande</Button>}</div>
+                {o.status === "ordered" && can("purchases.cancel") && <Button variant="danger" onClick={() => setCancel(true)}><Ban className="h-4 w-4" />Annuler la commande</Button>}</div>
             </div>)}
           {err && <ErrorBox message={err} />}
           {(data.receipts as R[]).length > 0 && <Card title="Réceptions et factures"><ul className="space-y-1 text-sm">{(data.receipts as R[]).map((r) => <li key={r.id}>Réception {r.number} du {fmtDate(r.receipt_date)} · frais affectés {fmtMoney(r.ancillary_costs, o.currency)} {r.delivery_ref ? `(BL ${r.delivery_ref})` : ""}</li>)}{(data.invoices as R[]).map((r) => <li key={r.id}>Facture {r.number} — {fmtMoney(r.total, r.currency)} <StatusBadge status={r.status} /></li>)}</ul></Card>}

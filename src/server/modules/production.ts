@@ -6,7 +6,7 @@ import { z } from "zod";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { withTenant, type Tx } from "@/server/db/tx";
 import { equipment, locations, lots, productionConsumptions, productions, products, qualityChecks, qualitySpecs, recipeItems, recipes, recipeVersions, users, type RecipeSnapshot } from "@/db/schema";
-import { audit, badRequest, claimIdempotency, conflict, lockProducts, nextNumber, notFound, num, round2, round3, setIdempotencyResult, today, type Ctx } from "@/server/lib/core";
+import { audit, badRequest, claimIdempotency, conflict, lockProducts, nextNumber, notFound, num, round2, round3, setIdempotencyResult, today, patchOf, type Ctx } from "@/server/lib/core";
 import { computeProductionCost, marginRatePct, requiredPrice, unitMargin, yieldPct } from "@/lib/cost-engine";
 import { postEntry, stockAccount } from "./accounting";
 import { lockEquipment, requireReady } from "./equipment";
@@ -20,7 +20,7 @@ export const recipeSchema = z.object({
   name: z.string().trim().min(2), productId: z.string().uuid(), outputQty: z.number().positive(), instructions: z.string().nullish(),
   items: z.array(z.object({ productId: z.string().uuid(), qty: z.number().positive(), unit: z.string().nullish() })).min(1, "Une recette contient au moins un ingrédient"),
 });
-export const recipePatchSchema = recipeSchema.partial().extend({ active: z.boolean().optional() });
+export const recipePatchSchema = patchOf(recipeSchema).extend({ active: z.boolean().optional() });
 
 async function checkRecipeProducts(tx: Tx, tenantId: string, productId: string | undefined, items: { productId: string }[] | undefined) {
   if (productId) {

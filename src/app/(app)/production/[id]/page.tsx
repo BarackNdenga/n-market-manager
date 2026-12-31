@@ -71,7 +71,7 @@ export default function ProductionDetail({ params }: { params: Promise<{ id: str
         {ready && manage && <Button variant="secondary" onClick={() => setModal("start")}><Play className="h-4 w-4" />Démarrer</Button>}
         {(ready || p.status === "in_progress") && manage && <Button onClick={() => setModal("complete")}><Factory className="h-4 w-4" />Terminer la production</Button>}
         {p.status === "completed" && (manage || can("quality.control")) && <Button variant="secondary" onClick={() => act("send-to-control", "Lot envoyé au contrôle qualité")}>Envoyer au contrôle</Button>}
-        {open && can("production.manage") && <Button variant="ghost" onClick={() => setModal("cancel")}><Ban className="h-4 w-4" />Annuler</Button>}
+        {open && can("production.cancel") && <Button variant="ghost" onClick={() => setModal("cancel")}><Ban className="h-4 w-4" />Annuler</Button>}
         {["completed", "quality_control"].includes(p.status) && can("quality.control") && <Button variant="success" onClick={() => setModal("control")}><ClipboardCheck className="h-4 w-4" />Contrôle qualité</Button>}
         {p.lotId && <Link href={`/tracabilite/${p.lotId}`}><Button variant="secondary"><QrCode className="h-4 w-4" />Traçabilité du lot</Button></Link>}</>} />
       {p.status === "rejected" && <div className="mb-4"><ErrorBox message={`Production rejetée — le lot ${p.lotNumber} n'est pas commercialisable. Motif : ${p.rejectionReason}`} /></div>}

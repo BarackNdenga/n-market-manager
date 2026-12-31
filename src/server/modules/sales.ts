@@ -13,7 +13,9 @@ import { getConfig } from "./config";
 import { ownsCustomer } from "./master";
 import { cancelPaymentRecord, fxFor, getAccount, recordPayment } from "./finance";
 import { allocate, getMainLocation, getPosLocation, recordMovement } from "./stock";
-import { getMarketerById, getMarketerForUser, getMarketerLocation } from "./marketers";
+import { computeTaxes } from "@/lib/taxes";
+import { activeTaxes } from "./invoice-taxes";
+import { getMarketerById, getMarketerForUser, getMarketerLocation, productRates } from "./marketers";
 
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const paymentInput = z.object({ accountId: z.string().uuid(), amount: z.number().positive(), method: z.string().optional() });
@@ -62,7 +64,8 @@ export async function createSale(ctx: Ctx, i: z.infer<typeof saleSchema>) {
     });
     const subtotal = round2(lineSum);
     if (i.discount > subtotal) throw badRequest("La remise globale dépasse le montant de la vente.");
-    const total = round2(subtotal - i.discount);
+    const taxed = computeTaxes(lines.map((l) => ({ amount: l.lineTotal, exempt: prods.find((p) => p.id === l.productId)!.taxExempt })), i.discount, await activeTaxes(tx, ctx.tenantId));
+    const total = taxed.total;
     const saleDate = i.saleDate ?? today();
     if (saleDate > today()) throw badRequest("Une vente ne peut pas être datée dans le futur.");
     if (i.mode === "quote" && !i.customerId) throw badRequest("Un devis s'adresse à un client identifié.");
@@ -72,7 +75,7 @@ export async function createSale(ctx: Ctx, i: z.infer<typeof saleSchema>) {
     const maxDiscount = (await getConfig(tx, ctx.tenantId)).saleDiscountMaxPct;
     if (maxDiscount && !ctx.permissions.includes("sales.discount")) {
       const reference = entered.reduce((s, x) => s + x.qty * Math.max(x.unitPrice, num(prods.find((p) => p.id === x.productId)!.salePrice) * fx), 0);
-      const pct = reference > 0 ? round2((1 - total / reference) * 100) : 0;
+      const pct = reference > 0 ? round2((1 - (subtotal - i.discount) / reference) * 100) : 0;
       if (pct > maxDiscount) throw forbidden(`Remise de ${pct} % : le maximum autorisé est ${maxDiscount} %. Demandez à un responsable.`);
     }
     const isQuote = i.mode === "quote"; const status = isQuote ? "quote" : "order";
@@ -81,10 +84,13 @@ export async function createSale(ctx: Ctx, i: z.infer<typeof saleSchema>) {
       tenantId: ctx.tenantId, number, status, quoteNumber: isQuote ? number : null, validUntil: i.validUntil ?? null, customerId: i.customerId ?? null, posId: i.posId ?? null, sellerId: marketer?.userId ?? ctx.userId, sellerName: marketer?.name ?? ctx.userName,
       commissionType: marketer?.commissionType ?? null, commissionValue: marketer?.commissionValue ?? null, commissionBasePrice: marketer?.basePrice ?? null,
       locationId: location.id, saleDate, currency: i.currency, fxRate: String(fx), subtotal: String(subtotal), discountTotal: String(round2(lineDiscounts + i.discount)),
-      total: String(total), balance: String(total), notes: i.notes ?? null, createdBy: ctx.userId,
+      total: String(total), balance: String(total), taxTotal: String(taxed.taxTotal), taxLines: taxed.lines, notes: i.notes ?? null, createdBy: ctx.userId,
     }).returning();
-    await tx.insert(saleItems).values(lines.map((l) => ({
+    const rates = marketer ? await productRates(tx, marketer.id) : [];
+    await tx.insert(saleItems).values(lines.map((l, k) => ({
       tenantId: ctx.tenantId, saleId: s.id, productId: l.productId, qty: String(l.qty), unitPrice: String(l.unitPrice), enteredUnit: l.enteredUnit, enteredQty: l.enteredQty, discount: String(l.discount), lineTotal: String(l.lineTotal),
+      taxAmount: String(taxed.perLine[k].tax), taxAdded: String(taxed.perLine[k].added),
+      commissionType: rates.find((r) => r.productId === l.productId)?.commissionType, commissionValue: rates.find((r) => r.productId === l.productId)?.commissionValue,
     })));
     let result: { id: string; number: string; invoiceNumber?: string | null; status: string } = { id: s.id, number, status };
     if (i.mode === "sale") {
@@ -144,10 +150,10 @@ async function finalizeSale(tx: Tx, ctx: Ctx, saleId: string, payment?: z.infer<
   const cogsCredits = [...cogsByAccount].map(([account, v]) => ({ account, credit: round2(v) }));
   costTotal = round2(cogsCredits.reduce((t, c) => t + c.credit, 0));
   const invoiceNumber = await nextNumber(tx, ctx.tenantId, "invoice", "FAC");
-  const totalUsd = toUsd(total, fx);
+  const totalUsd = toUsd(total, fx), taxUsd = toUsd(num(s.taxTotal), fx);
   await postEntry(tx, ctx, {
     journal: "VT", date: s.saleDate, label: `Facture ${invoiceNumber} (${s.number})`, sourceType: "sale", sourceId: saleId,
-    lines: [{ account: "@customers", debit: totalUsd }, { account: "@sales", credit: totalUsd }],
+    lines: [{ account: "@customers", debit: totalUsd }, { account: "@sales", credit: round2(totalUsd - taxUsd) }, { account: "@tax.collected", credit: taxUsd }],
   });
   await postEntry(tx, ctx, {
     journal: "VT", date: s.saleDate, label: `Coût des ventes ${invoiceNumber}`, sourceType: "sale", sourceId: saleId,
@@ -287,8 +293,9 @@ export async function createReturn(ctx: Ctx, saleId: string, i: z.infer<typeof r
     const items = await tx.select().from(saleItems).where(eq(saleItems.saleId, saleId));
     await lockProducts(tx, ctx.tenantId, items.map((x) => x.productId));
     const date = i.date ?? today();
-    const ratio = num(s.subtotal) > 0 ? num(s.total) / num(s.subtotal) : 1;
-    let returnValue = 0, restockCost = 0;
+    const added = items.reduce((t, x) => t + num(x.taxAdded), 0);
+    const ratio = num(s.subtotal) > 0 ? (num(s.total) - added) / num(s.subtotal) : 1;
+    let returnValue = 0, returnTax = 0, restockCost = 0;
     const retRows: { saleItemId: string; productId: string; qty: number; restocked: boolean; value: number }[] = [];
     const prods = await tx.select().from(products).where(sql`${products.id} in ${items.map((x) => x.productId)}`);
     const stockCostByAcct = new Map<string, number>();
@@ -297,8 +304,8 @@ export async function createReturn(ctx: Ctx, saleId: string, i: z.infer<typeof r
       if (!it) throw badRequest("Ligne de vente inconnue.");
       const left = round3(num(it.qty) - num(it.returnedQty));
       if (r.qty > left + 0.0005) throw badRequest(`Quantité retournée (${r.qty}) supérieure à la quantité restante retournable (${left}).`);
-      const value = round2(r.qty * (num(it.lineTotal) / num(it.qty)) * ratio);
-      returnValue += value;
+      const part = r.qty / num(it.qty), value = round2(round2(num(it.lineTotal) * part * ratio) + round2(num(it.taxAdded) * part));
+      returnValue += value; returnTax += round2(num(it.taxAmount) * part);
       retRows.push({ saleItemId: it.id, productId: it.productId, qty: r.qty, restocked: r.restock, value });
       if (r.restock) {
         let need = r.qty;
@@ -319,7 +326,12 @@ export async function createReturn(ctx: Ctx, saleId: string, i: z.infer<typeof r
       await tx.update(saleItems).set({ returnedQty: String(round3(num(it.returnedQty) + r.qty)) }).where(eq(saleItems.id, it.id));
       it.returnedQty = String(round3(num(it.returnedQty) + r.qty));
     }
-    returnValue = round2(returnValue);
+    returnValue = round2(returnValue); returnTax = round2(returnTax);
+    // Dernier retour : il solde exactement la vente, sans centime d'arrondi restant.
+    if (items.every((x) => num(x.returnedQty) >= num(x.qty) - 0.0005)) {
+      const rest = round2(num(s.total) - num(s.returnedTotal)), last = retRows[retRows.length - 1];
+      last.value = round2(last.value + rest - returnValue); returnValue = rest; returnTax = round2(num(s.taxTotal) - num(s.returnedTax));
+    }
     const applied = round2(Math.min(num(s.balance), returnValue));
     const refund = round2(returnValue - applied);
     if (refund > 0.005 && !i.refundAccountId) throw badRequest(`Le client a déjà payé : un remboursement de ${refund} ${s.currency} est dû, indiquez le compte de remboursement.`);
@@ -339,9 +351,9 @@ export async function createReturn(ctx: Ctx, saleId: string, i: z.infer<typeof r
       paid = round2(paid - refund);
     }
     const returned = round2(num(s.returnedTotal) + returnValue);
-    await tx.update(sales).set({ returnedTotal: String(returned), paid: String(paid), balance: String(round2(num(s.total) - returned - paid)) }).where(eq(sales.id, saleId));
+    await tx.update(sales).set({ returnedTotal: String(returned), returnedTax: String(round2(num(s.returnedTax) + returnTax)), paid: String(paid), balance: String(round2(num(s.total) - returned - paid)) }).where(eq(sales.id, saleId));
     const returnUsd = round2(toUsd(round2(balance + refund), fx) - toUsd(round2(balance + refund - returnValue), fx));
-    await postEntry(tx, ctx, { journal: "VT", date, label: `Retour ${number} — ${s.invoiceNumber ?? s.number}`, sourceType: "sale_return", sourceId: ret.id, lines: [{ account: "@sales", debit: returnUsd }, { account: "@customers", credit: returnUsd }] });
+    await postEntry(tx, ctx, { journal: "VT", date, label: `Retour ${number} — ${s.invoiceNumber ?? s.number}`, sourceType: "sale_return", sourceId: ret.id, lines: [{ account: "@sales", debit: round2(returnUsd - toUsd(returnTax, fx)) }, { account: "@tax.collected", debit: toUsd(returnTax, fx) }, { account: "@customers", credit: returnUsd }] });
     if (restockCost > 0) {
       const credits = [...stockCostByAcct].map(([account, v]) => ({ account, debit: round2(v) }));
       await postEntry(tx, ctx, { journal: "VT", date, label: `Remise en stock ${number}`, sourceType: "sale_return", sourceId: ret.id, lines: [...credits, { account: "@stock.variation", credit: round2(credits.reduce((t, c) => t + c.debit, 0)) }] });

@@ -217,7 +217,8 @@ describe("Parcours API", () => {
     expect((await call("POST", `/sales/${saleId}/cancel`, { cookie: bCookie, body: { reason: "Tentative interdite" } })).status).toBe(404);
   });
   it("documente l'API en OpenAPI", async () => {
-    const doc = await json(await call("GET", "/openapi.json"));
+    expect((await call("GET", "/openapi.json")).status).toBe(401);
+    const doc = await json(await call("GET", "/openapi.json", { cookie: adminCookie }));
     expect(doc.openapi).toBe("3.0.3"); expect(Object.keys(doc.paths).length).toBeGreaterThan(80);
   });
   it("la déconnexion invalide la session", async () => {

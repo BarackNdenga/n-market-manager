@@ -1,4 +1,5 @@
 /** Noyau serveur : erreurs, contexte, numérotation, idempotence, audit. */
+import { z } from "zod";
 import { sql } from "drizzle-orm";
 import type { Tx } from "@/server/db/tx";
 import { auditLogs } from "@/db/schema";
@@ -37,9 +38,9 @@ export async function nextNumber(tx: Tx, tenantId: string, key: string, prefix: 
   const r = await tx.execute(sql`
     insert into sequences (tenant_id, key, year, value) values (${tenantId}, ${key}, ${year}, 1)
     on conflict (tenant_id, key, year) do update set value = sequences.value + 1
-    returning value`);
-  const v = Number((r.rows[0] as { value: number }).value);
-  return `${prefix}-${year}-${String(v).padStart(6, "0")}`;
+    returning value, (select operational_config->'documents'->'prefixes'->>${key} from tenants where id = ${tenantId}) as prefix`);
+  const row = r.rows[0] as { value: number; prefix: string | null }, v = Number(row.value);
+  return `${row.prefix || prefix}-${year}-${String(v).padStart(6, "0")}`;
 }
 
 /** Idempotence : une même clé ne peut produire qu'une seule opération. */
@@ -73,4 +74,19 @@ export async function lockProducts(tx: Tx, tenantId: string, ids: string[]) {
   for (const id of uniq) {
     await tx.execute(sql`select id from products where id = ${id} and tenant_id = ${tenantId} for update`);
   }
+}
+
+/**
+ * Schéma de modification partielle : un champ absent reste absent. `.partial()` seul appliquerait les valeurs par
+ * défaut de la création et effacerait, par exemple, les prix d'un produit que l'on désactive.
+ * `null` vide le champ : retour à la valeur par défaut s'il en a une, sinon effacement s'il est facultatif.
+ */
+type NoDefault<T> = T extends z.ZodDefault<infer I> ? I : T;
+type PatchShape<S extends z.ZodRawShape> = { [K in keyof S]: z.ZodOptional<NoDefault<S[K]> extends z.ZodType ? NoDefault<S[K]> : never> };
+const patchField = (f: z.ZodType): z.ZodType => {
+  if (f instanceof z.ZodDefault) { const start = f.parse(undefined); return z.preprocess((v) => (v === null ? start : v), f.unwrap() as z.ZodType); }
+  return f instanceof z.ZodOptional && !f.safeParse(null).success ? z.nullable(f.unwrap() as z.ZodType) : f;
+};
+export function patchOf<S extends z.ZodRawShape>(schema: z.ZodObject<S>): z.ZodObject<PatchShape<S>> {
+  return z.object(Object.fromEntries(Object.entries(schema.shape).map(([k, f]) => [k, z.optional(patchField(f as z.ZodType))]))) as unknown as z.ZodObject<PatchShape<S>>;
 }

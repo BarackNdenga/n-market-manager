@@ -273,7 +273,10 @@ export async function updateSettings(ctx: Ctx, i: z.infer<typeof settingsSchema>
     const [before] = await tx.select().from(tenants).where(eq(tenants.id, ctx.tenantId)).for("update");
     if (!before) throw notFound();
     // Fusion : modifier un paramètre ne touche jamais aux autres.
-    if (i.operationalConfig) patch.operationalConfig = { ...before.operationalConfig, ...i.operationalConfig };
+    if (i.operationalConfig) {
+      const documents = i.operationalConfig.documents && { ...before.operationalConfig?.documents, ...i.operationalConfig.documents, prefixes: { ...before.operationalConfig?.documents?.prefixes, ...i.operationalConfig.documents.prefixes } };
+      patch.operationalConfig = { ...before.operationalConfig, ...i.operationalConfig, ...(documents ? { documents } : {}) };
+    }
     if (!Object.keys(patch).length) throw badRequest("Aucune modification.");
     if (i.fxRate !== undefined && i.fxRate !== num(before.fxRate)) await recordRate(tx, ctx, num(before.fxRate), today(), i.fxRate);
     const [t] = await tx.update(tenants).set(patch).where(eq(tenants.id, ctx.tenantId)).returning();

@@ -1,17 +1,21 @@
 "use client";
-import { useState } from "react";
+import { Suspense, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { Plus, Trash2, ShieldCheck } from "lucide-react";
 import { api, qstr, useApi, useCan, useToast } from "@/lib/client";
-import { Badge, Button, Card, DataTable, DateRange, ErrorBox, Field, FormModal, Kpi, Modal, PageHeader, Select, Tabs, inputCls } from "@/components/ui";
+import { Badge, Button, Card, DataTable, DateRange, ErrorBox, Field, FormModal, Kpi, Modal, PageHeader, Select, Spinner, Tabs, inputCls } from "@/components/ui";
+import { CashFlowTab, DraftsTab, ExportButtons, FiscalYearsCard } from "@/components/accounting";
 import { fmtDate, fmtMoney, todayKinshasa } from "@/lib/format";
 
 type R = Record<string, any>;  
 const Disc = ({ t }: { t?: string }) => <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">{t ?? "Document provisoire : non officiellement conforme au SYSCOHADA tant qu'il n'a pas été validé par un professionnel comptable agréé."}</div>;
 
-export default function AccountingPage() {
+export default function AccountingPage() { return <Suspense fallback={<Spinner />}><Accounting /></Suspense>; }
+
+function Accounting() {
   const can = useCan(); const toast = useToast();
   const y = todayKinshasa().slice(0, 4);
-  const [tab, setTab] = useState("journal"); const [range, setRange] = useState({ from: `${y}-01-01`, to: todayKinshasa() }); const [code, setCode] = useState("571"); const [journal, setJournal] = useState("");
+  const [tab, setTab] = useState(useSearchParams().get("tab") ?? "journal"); const [range, setRange] = useState({ from: `${y}-01-01`, to: todayKinshasa() }); const [code, setCode] = useState("571"); const [journal, setJournal] = useState("");
   const chart = useApi<R[]>("/accounting/chart");
   const entries = useApi<R[]>(tab === "journal" ? `/accounting/entries${qstr({ ...range, journal })}` : null);
   const tb = useApi<R>(tab === "balance" ? `/accounting/trial-balance${qstr(range)}` : null);
@@ -22,24 +26,26 @@ export default function AccountingPage() {
   const att = useApi<R[]>(tab === "validation" ? "/accounting/attestations" : null);
   const rules = useApi<R[]>(tab === "rules" ? "/accounting/posting-rules" : null); const [rule, setRule] = useState<R | null>(null);
   const [modal, setModal] = useState<"entry" | "account" | "att" | null>(null);
-  const [lines, setLines] = useState([{ account: "", debit: "", credit: "" }, { account: "", debit: "", credit: "" }]); const [f, setF] = useState({ date: todayKinshasa(), label: "" }); const [err, setErr] = useState("");
+  const [lines, setLines] = useState([{ account: "", debit: "", credit: "" }, { account: "", debit: "", credit: "" }]); const [f, setF] = useState({ date: todayKinshasa(), label: "", receiptRef: "" }); const [err, setErr] = useState("");
   const manage = can("accounting.manage");
   const td = lines.reduce((s, l) => s + Number(l.debit || 0), 0), tc = lines.reduce((s, l) => s + Number(l.credit || 0), 0);
   const co = (chart.data ?? []).map((a) => ({ value: a.code, label: `${a.code} — ${a.label}` }));
   const submitEntry = async () => {
     setErr("");
     try {
-      await api("/accounting/entries", { body: { journal: "OD", date: f.date, label: f.label, lines: lines.filter((l) => l.account).map((l) => ({ account: l.account, debit: Number(l.debit || 0), credit: Number(l.credit || 0) })) } });
-      toast("Écriture enregistrée"); setModal(null); entries.reload();
+      const r = await api<{ pending?: boolean }>("/accounting/entries", { body: { journal: "OD", date: f.date, label: f.label, receiptRef: f.receiptRef || undefined, lines: lines.filter((l) => l.account).map((l) => ({ account: l.account, debit: Number(l.debit || 0), credit: Number(l.credit || 0) })) } });
+      toast(r.pending ? "Écriture envoyée : une autre personne doit la valider" : "Écriture enregistrée"); setModal(null); setLines([{ account: "", debit: "", credit: "" }, { account: "", debit: "", credit: "" }]); setF({ date: todayKinshasa(), label: "", receiptRef: "" }); entries.reload();
     } catch (e) { setErr((e as Error).message); }
   };
   return (
     <div>
       <PageHeader title="Comptabilité (SYSCOHADA)" subtitle="Plan comptable, journaux, grand livre, balance, résultat, bilan, trésorerie — états provisoires" actions={<>{manage && <Button onClick={() => setModal("entry")}><Plus className="h-4 w-4" />Écriture manuelle</Button>}{manage && <Button variant="secondary" onClick={() => setModal("account")}>Nouveau compte</Button>}</>} />
-      <Tabs value={tab} onChange={setTab} tabs={[{ id: "journal", label: "Journal" }, { id: "ledger", label: "Grand livre" }, { id: "balance", label: "Balance" }, { id: "result", label: "Compte de résultat" }, { id: "bilan", label: "Bilan" }, { id: "treasury", label: "Tableau de trésorerie" }, { id: "chart", label: "Plan comptable" }, { id: "assets", label: "Immobilisations" }, { id: "closing", label: "Clôtures" }, { id: "rules", label: "Règles d'imputation" }, { id: "validation", label: "Validation comptable" }]} />
-      {!["chart", "assets", "closing", "rules", "validation"].includes(tab) && <div className="mb-3 flex flex-wrap items-center gap-2"><DateRange from={range.from} to={range.to} onChange={(from, to) => setRange({ from, to })} />
+      <Tabs value={tab} onChange={setTab} tabs={[{ id: "journal", label: "Journal" }, { id: "ledger", label: "Grand livre" }, { id: "balance", label: "Balance" }, { id: "result", label: "Compte de résultat" }, { id: "bilan", label: "Bilan" }, { id: "treasury", label: "Tableau de trésorerie" }, { id: "cashflow", label: "Flux de trésorerie" }, { id: "drafts", label: "À valider" }, { id: "chart", label: "Plan comptable" }, { id: "assets", label: "Immobilisations" }, { id: "closing", label: "Clôtures" }, { id: "rules", label: "Règles d'imputation" }, { id: "validation", label: "Validation comptable" }]} />
+      {!["chart", "assets", "closing", "rules", "validation", "drafts"].includes(tab) && <div className="mb-3 flex flex-wrap items-center gap-2"><DateRange from={range.from} to={range.to} onChange={(from, to) => setRange({ from, to })} />
         {tab === "journal" && <Select value={journal} onChange={setJournal} placeholder="Tous les journaux" options={[{ value: "VT", label: "Ventes" }, { value: "AC", label: "Achats" }, { value: "TR", label: "Trésorerie" }, { value: "OD", label: "Opérations diverses" }]} />}
-        {tab === "ledger" && <Select value={code} onChange={setCode} options={co} />}</div>}
+        {tab === "ledger" && <Select value={code} onChange={setCode} options={co} />}<ExportButtons kind={tab} query={{ ...range, ...(tab === "journal" && journal ? { journal } : {}), ...(tab === "ledger" ? { code } : {}) }} />{tab === "ledger" && <span className="text-xs text-slate-500">Export du compte affiché. Tous les comptes : <a className="underline" href={`/api/accounting/export/ledger${qstr({ ...range, format: "xlsx" })}`}>grand livre complet (Excel)</a></span>}</div>}
+      {tab === "cashflow" && <CashFlowTab {...range} />}
+      {tab === "drafts" && <DraftsTab />}
       {tab === "journal" && <DataTable<R> loading={entries.loading} rows={entries.data} searchKeys={["number", "label"]} columns={[{ key: "entry_date", label: "Date", render: (r) => fmtDate(r.entry_date) }, { key: "number", label: "N°" }, { key: "journal_code", label: "Jnl" }, { key: "label", label: "Libellé" },
         { key: "lines", label: "Lignes (débit / crédit)", render: (r) => <div className="space-y-0.5 text-xs">{(r.lines as R[]).map((l, i) => <div key={i} className="flex gap-3"><span className="w-12 font-mono">{l.account}</span><span className="w-24 text-right">{Number(l.debit) ? fmtMoney(l.debit) : ""}</span><span className="w-24 text-right text-slate-500">{Number(l.credit) ? fmtMoney(l.credit) : ""}</span></div>)}</div> },
         { key: "reverses_id", label: "", render: (r) => (r.reverses_id ? <Badge tone="amber">Contre-passation</Badge> : null) }]} />}
@@ -47,8 +53,8 @@ export default function AccountingPage() {
       {tab === "balance" && tb.data && <><Disc t={tb.data.disclaimer} /><div className="mb-3 grid grid-cols-3 gap-3"><Kpi label="Total débit" value={fmtMoney(tb.data.totalDebit)} /><Kpi label="Total crédit" value={fmtMoney(tb.data.totalCredit)} /><Kpi label="Équilibre" value={tb.data.balanced ? "Débit = Crédit ✓" : "DÉSÉQUILIBRE"} tone={tb.data.balanced ? "good" : "bad"} /></div>
         <DataTable<R> rows={tb.data.rows} columns={[{ key: "code", label: "Compte" }, { key: "label", label: "Intitulé" }, { key: "debit", label: "Débit", align: "right", render: (r) => fmtMoney(r.debit) }, { key: "credit", label: "Crédit", align: "right", render: (r) => fmtMoney(r.credit) }, { key: "balance", label: "Solde", align: "right", render: (r) => fmtMoney(r.balance) }]} /></>}
       {tab === "result" && is.data && <><Disc t={is.data.disclaimer} /><div className="grid gap-4 lg:grid-cols-2">
-        <Card title={`Charges (classe 6) — ${fmtMoney(is.data.totalCharges)}`}><DataTable<R> rows={is.data.charges} columns={[{ key: "code", label: "Compte" }, { key: "label", label: "Intitulé" }, { key: "amount", label: "Montant", align: "right", render: (r) => fmtMoney(r.amount) }]} /></Card>
-        <Card title={`Produits (classe 7) — ${fmtMoney(is.data.totalProduits)}`}><DataTable<R> rows={is.data.produits} columns={[{ key: "code", label: "Compte" }, { key: "label", label: "Intitulé" }, { key: "amount", label: "Montant", align: "right", render: (r) => fmtMoney(r.amount) }]} /></Card></div>
+        <Card title={`Charges — ${fmtMoney(is.data.totalCharges)}`}><DataTable<R> rows={is.data.charges} columns={[{ key: "code", label: "Compte" }, { key: "label", label: "Intitulé" }, { key: "amount", label: "Montant", align: "right", render: (r) => fmtMoney(r.amount) }]} /></Card>
+        <Card title={`Produits — ${fmtMoney(is.data.totalProduits)}`}><DataTable<R> rows={is.data.produits} columns={[{ key: "code", label: "Compte" }, { key: "label", label: "Intitulé" }, { key: "amount", label: "Montant", align: "right", render: (r) => fmtMoney(r.amount) }]} /></Card></div>
         <div className="mt-3"><Kpi label="Résultat de la période (produits − charges)" value={fmtMoney(is.data.result)} tone={is.data.result >= 0 ? "good" : "bad"} /></div></>}
       {tab === "bilan" && bs.data && <><Disc t={bs.data.disclaimer} /><div className="grid gap-4 lg:grid-cols-2">
         <Card title={`Actif — ${fmtMoney(bs.data.totalAssets)}`}><DataTable<R> rows={bs.data.assets} columns={[{ key: "code", label: "Compte" }, { key: "label", label: "Intitulé" }, { key: "amount", label: "Montant", align: "right", render: (r) => fmtMoney(r.amount) }]} /></Card>
@@ -56,7 +62,7 @@ export default function AccountingPage() {
         <p className="mt-3 text-sm">{bs.data.balanced ? <Badge tone="green">Actif = Passif ✓</Badge> : <Badge tone="red">Bilan déséquilibré</Badge>}</p></>}
       {tab === "treasury" && tr.data && <><Disc t={tr.data.disclaimer} /><DataTable<R> rows={tr.data.rows} columns={[{ key: "code", label: "Compte" }, { key: "label", label: "Intitulé" }, { key: "opening", label: "Ouverture", align: "right", render: (r) => fmtMoney(r.opening) }, { key: "inflows", label: "Encaissements", align: "right", render: (r) => fmtMoney(r.inflows) }, { key: "outflows", label: "Décaissements", align: "right", render: (r) => fmtMoney(r.outflows) }, { key: "closing", label: "Clôture", align: "right", render: (r) => <b>{fmtMoney(r.closing)}</b> }]} /></>}
       {tab === "chart" && <DataTable<R> loading={chart.loading} rows={chart.data} searchKeys={["code", "label"]} columns={[{ key: "code", label: "Code" }, { key: "label", label: "Intitulé" }, { key: "accountClass", label: "Classe", align: "right" }, { key: "type", label: "Nature" }]} />}
-      {tab === "closing" && <ClosingTab manage={manage} />}
+      {tab === "closing" && <div className="space-y-4"><ClosingTab manage={can("accounting.validate")} /><FiscalYearsCard /></div>}
       {tab === "assets" && <AssetsTab manage={manage} />}
       {tab === "rules" && <><Disc t="Ces règles choisissent le compte utilisé par chaque opération automatique. Faites-les contrôler par un professionnel comptable. Une modification ne vaut que pour les nouvelles écritures." />
         {manage && <div className="mb-3"><Button variant="secondary" onClick={async () => { try { const r = await api<{ count: number }>("/accounting/openings", { body: {} }); toast(r.count ? `${r.count} solde(s) d'ouverture repris en comptabilité` : "Tous les soldes d'ouverture ont déjà leur écriture"); } catch (e) { toast((e as Error).message, "error"); } }}>Reprendre les soldes d&apos;ouverture</Button></div>}
@@ -64,11 +70,11 @@ export default function AccountingPage() {
           { key: "a", label: "", align: "right", render: (r) => manage && <Button size="sm" variant="ghost" onClick={() => setRule(r)}>Modifier</Button> }]} /></>}
       <FormModal open={!!rule} onClose={() => setRule(null)} title={rule?.label ?? ""} initial={{ code: rule?.code }} fields={[{ name: "code", label: "Compte comptable", type: "select", required: true, options: co, span: 2, help: "Les écritures déjà enregistrées ne changent pas." }]} onSubmit={async (v) => { await api(`/accounting/posting-rules/${rule!.key}`, { method: "PUT", body: v }); toast("Règle modifiée pour les nouvelles écritures"); rules.reload(); }} />
       {tab === "validation" && <><Disc t="La production d'états financiers officiels exige la validation d'un professionnel comptable agréé. Enregistrez ici la validation d'une période : elle ne rend pas les états conformes sans cette validation réelle." />
-        {manage && <div className="mb-3"><Button onClick={() => setModal("att")}><ShieldCheck className="h-4 w-4" />Enregistrer une validation</Button></div>}
+        {can("accounting.validate") && <div className="mb-3"><Button onClick={() => setModal("att")}><ShieldCheck className="h-4 w-4" />Enregistrer une validation</Button></div>}
         <DataTable<R> loading={att.loading} rows={att.data} empty="Aucune période validée par un professionnel comptable." columns={[{ key: "periodFrom", label: "Du", render: (r) => fmtDate(r.periodFrom) }, { key: "periodTo", label: "Au", render: (r) => fmtDate(r.periodTo) }, { key: "accountantName", label: "Professionnel comptable" }, { key: "licenseNumber", label: "N° d'agrément" }, { key: "notes", label: "Observations" }]} /></>}
 
       <Modal open={modal === "entry"} onClose={() => setModal(null)} wide title="Écriture manuelle (opérations diverses)" footer={<><Button variant="secondary" onClick={() => setModal(null)}>Annuler</Button><Button disabled={td !== tc || td === 0} onClick={submitEntry}>Enregistrer</Button></>}>
-        <div className="grid gap-3 sm:grid-cols-3"><Field label="Date"><input type="date" className={inputCls} value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} /></Field><div className="sm:col-span-2"><Field label="Libellé"><input className={inputCls} value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} /></Field></div></div>
+        <div className="grid gap-3 sm:grid-cols-3"><Field label="Date"><input type="date" className={inputCls} value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} /></Field><div className="sm:col-span-2"><Field label="Libellé"><input className={inputCls} value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} /></Field></div><div className="sm:col-span-3"><Field label="Référence de la pièce justificative"><input className={inputCls} value={f.receiptRef} onChange={(e) => setF({ ...f, receiptRef: e.target.value })} /></Field></div></div>
         <div className="mt-3 space-y-2">{lines.map((l, i) => (
           <div key={i} className="grid grid-cols-12 items-center gap-2"><select className={inputCls + " col-span-6"} value={l.account} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, account: e.target.value } : x)))}><option value="">— Compte —</option>{co.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</select>
             <input type="number" min="0" step="any" placeholder="Débit" className={inputCls + " col-span-2"} value={l.debit} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, debit: e.target.value, credit: e.target.value ? "" : x.credit } : x)))} />
@@ -84,20 +90,29 @@ export default function AccountingPage() {
   );
 }
 
+const CATEGORIES: Record<string, string> = { material: "Matériel", machine: "Machine", equipment: "Équipement", furniture: "Mobilier", vehicle: "Véhicule", installation: "Installation", other: "Autre" };
 function AssetsTab({ manage }: { manage: boolean }) {
   const toast = useToast(); const list = useApi<R[]>("/assets"); const accounts = useApi<R[]>("/finance/accounts");
-  const [modal, setModal] = useState<"new" | "dep" | null>(null); const [cancel, setCancel] = useState<R | null>(null);
+  const [modal, setModal] = useState<"new" | "dep" | null>(null); const [cancel, setCancel] = useState<R | null>(null); const [out, setOut] = useState<R | null>(null); const [undo, setUndo] = useState<R | null>(null); const [plan, setPlan] = useState<R | null>(null); const can = useCan(); const suppliers = useApi<R[]>(manage ? "/suppliers" : null);
   const active = (list.data ?? []).filter((a) => a.status === "active"); const sum = (k: string) => active.reduce((s, a) => s + Number(a[k]), 0);
   const [y, m] = todayKinshasa().split("-").map(Number); const lastMonth = new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 7);
   return <>
     <p className="mb-3 text-sm text-slate-600">Les biens durables (machines, frigos, mobilier). Leur coût n&apos;est pas une dépense du mois : il est réparti sur leur durée d&apos;utilisation. La durée doit être confirmée par votre comptable.</p>
     <div className="mb-3 grid gap-3 sm:grid-cols-3"><Kpi label="Valeur d'achat" value={fmtMoney(sum("cost"))} /><Kpi label="Amortissements cumulés" value={fmtMoney(sum("depreciated"))} /><Kpi label="Valeur nette" value={fmtMoney(sum("netValue"))} /></div>
     {manage && <div className="mb-3 flex flex-wrap gap-2"><Button onClick={() => setModal("new")}><Plus className="h-4 w-4" />Nouvelle immobilisation</Button><Button variant="secondary" onClick={() => setModal("dep")}>Enregistrer les amortissements</Button></div>}
-    <DataTable<R> loading={list.loading} rows={list.data} searchKeys={["name", "reference"]} empty="Aucune immobilisation enregistrée." columns={[{ key: "reference", label: "N°" }, { key: "name", label: "Bien" }, { key: "serviceDate", label: "Mise en service", render: (r) => fmtDate(r.serviceDate) }, { key: "months", label: "Durée", render: (r) => `${r.months} mois` },
+    <DataTable<R> loading={list.loading} rows={list.data} searchKeys={["name", "reference"]} empty="Aucune immobilisation enregistrée." columns={[{ key: "reference", label: "N°" }, { key: "name", label: "Bien", render: (r) => <div>{r.name}<div className="text-xs text-slate-500">{CATEGORIES[r.category] ?? ""}</div></div> }, { key: "serviceDate", label: "Mise en service", render: (r) => fmtDate(r.serviceDate) }, { key: "months", label: "Durée", render: (r) => `${r.months} mois` },
       { key: "cost", label: "Coût", align: "right", render: (r) => fmtMoney(r.cost) }, { key: "depreciated", label: "Amorti", align: "right", render: (r) => fmtMoney(r.depreciated) }, { key: "netValue", label: "Valeur nette", align: "right", render: (r) => fmtMoney(r.netValue) },
-      { key: "status", label: "", align: "right", render: (r) => r.status === "cancelled" ? <Badge tone="red">Annulée</Badge> : manage && !r.lastPeriod && <Button size="sm" variant="ghost" onClick={() => setCancel(r)}>Annuler</Button> }]} />
+      { key: "status", label: "", align: "right", render: (r) => r.status === "cancelled" ? <Badge tone="red">Annulée</Badge> : <div className="flex justify-end gap-1"><Button size="sm" variant="ghost" onClick={() => setPlan(r)}>Tableau</Button>
+        {r.status === "disposed" ? <><Badge tone="gray">{r.disposalKind === "sale" ? `Vendu ${fmtMoney(r.disposalUsd)}` : "Mis au rebut"} le {fmtDate(r.disposedOn)}</Badge>{can("accounting.validate") && <Button size="sm" variant="ghost" onClick={() => setUndo(r)}>Annuler la sortie</Button>}</>
+          : manage && <><Button size="sm" variant="secondary" onClick={() => setOut(r)}>Sortir</Button>{!r.lastPeriod && <Button size="sm" variant="ghost" onClick={() => setCancel(r)}>Annuler</Button>}</>}</div> }]} />
+    <Modal open={!!plan} onClose={() => setPlan(null)} title={`Tableau d'amortissement — ${plan?.name ?? ""}`}><p className="mb-3 text-sm text-slate-600">Plan prévu, à parts égales sur {plan?.months} mois. {plan && plan.schedule.length === 0 ? "Ce bien est déjà totalement amorti." : ""}</p><DataTable<R> rows={plan?.schedule ?? []} pageSize={60} columns={[{ key: "year", label: "Année" }, { key: "amount", label: "Dotation", align: "right", render: (r) => fmtMoney(r.amount) }, { key: "cumulative", label: "Cumul", align: "right", render: (r) => fmtMoney(r.cumulative) }, { key: "net", label: "Valeur nette", align: "right", render: (r) => fmtMoney(r.net) }]} /></Modal>
+    <FormModal open={!!out} onClose={() => setOut(null)} title={`Sortir « ${out?.name ?? ""} »`} submitLabel="Enregistrer la sortie" initial={{ kind: "sale", date: todayKinshasa() }} fields={[{ name: "kind", label: "Raison de la sortie", type: "select", required: true, options: [{ value: "sale", label: "Vendu" }, { value: "scrap", label: "Mis au rebut, perdu ou cassé" }] }, { name: "date", label: "Date", type: "date", required: true },
+      { name: "price", label: "Prix de vente", type: "number", min: 0, help: "Vente seulement, dans la devise du compte." }, { name: "accountId", label: "Compte encaissé", type: "select", options: (accounts.data ?? []).filter((a) => a.active).map((a) => ({ value: a.id, label: `${a.name} (${a.currency})` })) }, { name: "reason", label: "Explication", required: true, span: 2 }]}
+      onSubmit={async (v, idempotencyKey) => { await api(`/assets/${out!.id}/disposal`, { body: { ...v, ...(v.kind === "scrap" ? { price: undefined, accountId: undefined } : {}), idempotencyKey } }); toast("Sortie enregistrée"); list.reload(); }} />
+    <FormModal open={!!undo} onClose={() => setUndo(null)} title={`Annuler la sortie de ${undo?.name ?? ""}`} submitLabel="Annuler la sortie" fields={[{ name: "reason", label: "Motif", required: true, span: 2, help: "Le bien redevient actif. Le prix encaissé est contre-passé à la date du jour." }]} onSubmit={async (v) => { await api(`/assets/${undo!.id}/disposal/cancel`, { body: v }); toast("Sortie annulée"); list.reload(); }} />
     <FormModal open={modal === "new"} onClose={() => setModal(null)} title="Nouvelle immobilisation" initial={{ acquisitionDate: todayKinshasa(), residualValue: 0 }} fields={[
-      { name: "name", label: "Désignation du bien", required: true, span: 2 },
+      { name: "name", label: "Désignation du bien", required: true }, { name: "category", label: "Catégorie", type: "select", options: Object.entries(CATEGORIES).map(([value, label]) => ({ value, label })) },
+      { name: "supplierId", label: "Fournisseur", type: "select", span: 2, options: (suppliers.data ?? []).map((s) => ({ value: s.id, label: s.name })) },
       { name: "accountId", label: "Payé depuis", type: "select", span: 2, options: (accounts.data ?? []).map((a) => ({ value: a.id, label: `${a.name} (${a.currency})` })), help: "Laissez vide pour un bien que vous possédiez déjà : aucune caisse n'est touchée et les montants sont en dollars." },
       { name: "cost", label: "Coût d'achat", type: "number", required: true, help: "Dans la devise du compte choisi." }, { name: "residualValue", label: "Valeur en fin d'utilisation", type: "number", help: "0 si le bien ne vaudra plus rien." },
       { name: "acquisitionDate", label: "Date d'achat", type: "date", required: true }, { name: "serviceDate", label: "Date de mise en service", type: "date", help: "Vide = date d'achat." },

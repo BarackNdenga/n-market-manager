@@ -11,7 +11,7 @@ import * as buy from "@/server/modules/purchasing";
 import * as req from "@/server/modules/purchase-requests";
 import * as sales from "@/server/modules/sales";
 import * as stock from "@/server/modules/stock";
-import { listNotifications } from "@/server/modules/reports";
+import { listNotifications } from "@/server/modules/notifications";
 import { today } from "@/server/lib/core";
 
 type R = Record<string, any>;  

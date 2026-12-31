@@ -35,7 +35,7 @@ export default function CustomersPage() {
           { key: "active", label: "Statut", render: (c) => <Badge tone={c.active ? "green" : "gray"}>{c.active ? "Actif" : "Inactif"}</Badge> },
           { key: "a", label: "", align: "right", render: (c) => manage && <Button size="sm" variant="ghost" onClick={(e) => { e.stopPropagation(); setEdit(c); }} aria-label="Modifier"><Pencil className="h-4 w-4" /></Button> },
         ]} />
-      <FormModal open={!!edit} onClose={() => setEdit(null)} title={edit === "new" ? "Nouveau client" : "Modifier le client"} fields={edit && edit !== "new" ? [...fields, { name: "active", label: "Client actif", type: "checkbox" }] : [...fields, { name: "allowDuplicate", label: "Créer quand même si un client semblable existe", type: "checkbox" }]}
+      <FormModal clearable={edit !== "new"} open={!!edit} onClose={() => setEdit(null)} title={edit === "new" ? "Nouveau client" : "Modifier le client"} fields={edit && edit !== "new" ? [...fields, { name: "active", label: "Client actif", type: "checkbox" }] : [...fields, { name: "allowDuplicate", label: "Créer quand même si un client semblable existe", type: "checkbox" }]}
         initial={edit && edit !== "new" ? edit : { type: "individual", creditLimit: 0 }}
         onSubmit={async (v) => { if (edit === "new") await api("/customers", { body: v }); else await api(`/customers/${(edit as C).id}`, { method: "PATCH", body: v }); toast("Client enregistré"); reload(); }} />
     </div>

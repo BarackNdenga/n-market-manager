@@ -4,10 +4,12 @@ import Link from "next/link";
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis, Area, AreaChart } from "recharts";
 import { AlertTriangle, Banknote, Boxes, CalendarClock, Factory, GraduationCap, Landmark, Receipt, ShoppingCart, Target, TrendingUp, Users, Wallet, Clock } from "lucide-react";
 import { useApi, qstr } from "@/lib/client";
-import { Badge, Card, DateRange, ErrorBox, Kpi, PageHeader, Spinner } from "@/components/ui";
+import { NO_FILTER, ReportFilters } from "@/components/report-filters";
+import { Badge, Card, DataTable, DateRange, ErrorBox, Kpi, PageHeader, Spinner } from "@/components/ui";
 import { fmtDate, fmtMoney, fmtNum, shiftIsoDate, todayKinshasa } from "@/lib/format";
 
 type Dash = {
+  accounting: { charges: number; products: number; result: number; closedUntil: string | null };
   kpis: Record<string, number>; margins: Record<string, number>; profitObjective: { monthlyTarget: number; monthResult: number; monthRevenue: number };
   alerts: { id: string; name: string; totalQty: number; minStock: number; unit: string }[];
   expiringLots: { id: string; lotNumber: string; productName: string; expiryDate: string; daysLeft: number; expired: boolean; balance: number; unit: string }[];
@@ -23,6 +25,23 @@ const usd = (v: number) => fmtMoney(v, "USD");
 
 function Chart({ title, children, empty }: { title: string; children: React.ReactNode; empty?: boolean }) {
   return <Card title={title}><div className="h-64">{empty ? <div className="grid h-full place-items-center text-sm text-slate-400">Aucune donnée sur la période</div> : <ResponsiveContainer width="100%" height="100%">{children as React.ReactElement}</ResponsiveContainer>}</div></Card>;
+}
+
+const Facts = ({ items }: { items: [string, string][] }) => <dl className="space-y-1 text-sm">{items.map(([k, v]) => <div key={k} className="flex justify-between gap-3"><dt className="text-slate-500">{k}</dt><dd className="text-right font-medium">{v}</dd></div>)}</dl>;
+type Line = { name: string; sales: number; qty: number; revenue: number; margin: number; marginPct: number };
+type Analysis = { currency: string; totals: { revenue: number; cost: number; margin: number; marginPct: number; qty: number; sales: number }; byProduct: Line[]; byActivity: Line[]; byPos: Line[]; bySeller: Line[] };
+/** Rentabilité par produit, activité, établissement et commercial, avec filtres. */
+function SalesAnalysis({ range }: { range: { from: string; to: string } }) {
+  const [filters, setFilters] = useState(NO_FILTER); const { data, error } = useApi<Analysis>(`/dashboard/analysis${qstr({ ...range, ...filters })}`);
+  const m = (v: number) => fmtMoney(v, data?.currency ?? "USD");
+  const list = (title: string, rows: Line[]) => <div><h3 className="mb-1 text-sm font-semibold text-navy-900">{title}</h3><DataTable<Line> rows={rows} pageSize={8} empty="Aucune vente avec ces filtres." columns={[{ key: "name", label: "Nom" }, { key: "revenue", label: "CA net", align: "right", render: (r) => m(r.revenue) }, { key: "margin", label: "Marge", align: "right", render: (r) => <span className={r.margin < 0 ? "text-red-600" : ""}>{m(r.margin)} <span className="text-xs text-slate-500">{fmtNum(r.marginPct)} %</span></span> }]} /></div>;
+  return <Card className="mt-4" title="Rentabilité des ventes">
+    <div className="mb-3 flex flex-wrap gap-2"><ReportFilters allowed={["product", "pos", "activity", "currency"]} value={filters} onChange={setFilters} /></div>
+    <p className="mb-3 text-xs text-slate-500">Ces filtres agissent sur ce bloc. Les soldes, les stocks et les dettes concernent toujours toute l&apos;entreprise.</p>
+    {error ? <ErrorBox message={error} /> : !data ? <Spinner /> : <>
+      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4"><Kpi label="Chiffre d'affaires net" value={m(data.totals.revenue)} hint={`${data.totals.sales} vente(s)`} /><Kpi label="Coût des ventes" value={m(data.totals.cost)} /><Kpi label="Marge brute" value={m(data.totals.margin)} tone={data.totals.margin >= 0 ? "good" : "bad"} /><Kpi label="Marge" value={`${fmtNum(data.totals.marginPct)} %`} /></div>
+      <div className="grid gap-5 lg:grid-cols-2">{list("Par produit", data.byProduct)}{list("Par activité", data.byActivity)}{list("Par établissement", data.byPos)}{list("Par commercial", data.bySeller)}</div></>}
+  </Card>;
 }
 
 export default function DashboardPage() {
@@ -52,6 +71,14 @@ export default function DashboardPage() {
         <Kpi label="Commandes en attente" value={fmtNum(k.pendingOrders)} icon={<Clock className="h-4 w-4" />} tone={k.pendingOrders > 0 ? "warn" : "default"} />
         <Kpi label="Accompagnements actifs" value={fmtNum(k.activeBeneficiaries)} icon={<GraduationCap className="h-4 w-4" />} />
       </div>
+
+      <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <Card title="Ventes à ce jour"><Facts items={[["Aujourd'hui", usd(k.revenueDay)], ["Cette semaine", usd(k.revenueWeek)], ["Ce mois", usd(k.revenueMonth)], ["Cette année", usd(k.revenueYear)], ["Factures impayées", fmtNum(k.unpaidInvoices)]]} /></Card>
+        <Card title="Production"><Facts items={[["En cours", fmtNum(k.productionsRunning)], ["Terminées", fmtNum(k.productionsDone)], ["Annulées", fmtNum(k.productionsCancelled)], ["Coût", usd(k.productionCost)], ["Rendement moyen", k.productionYield == null ? "—" : `${fmtNum(k.productionYield)} %`], ["Pertes", `${fmtNum(k.productionLoss)} unités`]]} /></Card>
+        <Card title="Argent et stock"><Facts items={[["Encaissements", usd(k.received)], ["Décaissements", usd(k.spent)], ["Produits en rupture", fmtNum(k.outOfStock)], ["Matières premières en stock", usd(k.rawMaterials)]]} /></Card>
+        <Card title="Comptabilité"><Facts items={[["Total des produits", usd(data.accounting.products)], ["Total des charges", usd(data.accounting.charges)], ["Résultat comptable", usd(data.accounting.result)], ["Clôturé jusqu'au", data.accounting.closedUntil ? fmtDate(data.accounting.closedUntil) : "Aucune clôture"]]} /></Card>
+      </div>
+      <SalesAnalysis range={range} />
 
       <div className="mt-4 grid gap-4 lg:grid-cols-3">
         <Card title="Objectif de bénéfice mensuel" className="lg:col-span-1">

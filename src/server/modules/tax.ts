@@ -5,6 +5,7 @@ import { taxObligations, taxPayments, taxProfiles, taxRuleVersions } from "@/db/
 import { withTenant, type Tx } from "@/server/db/tx";
 import { AppError, audit, badRequest, notFound, today, type Ctx } from "@/server/lib/core";
 import { postEntry, treasuryAccount } from "./accounting";
+import { getConfig } from "./config";
 import { getAccount, recordFinTx } from "./finance";
 import { periodResult } from "@/server/modules/reports";
 
@@ -18,7 +19,7 @@ async function primaryProfile(tx: Tx, tenantId: string) {
   return profile;
 }
 
-async function requirePrimaryAdmin(tx: Tx, ctx: Ctx) {
+export async function requirePrimaryAdmin(tx: Tx, ctx: Ctx) {
   const profile = await primaryProfile(tx, ctx.tenantId);
   if (ctx.role !== "company_admin" || profile.primaryAdminId !== ctx.userId) {
     throw new AppError("Seul l'administrateur principal peut modifier les paramètres ou déclarations fiscaux.", 403, "FORBIDDEN");
@@ -28,7 +29,7 @@ async function requirePrimaryAdmin(tx: Tx, ctx: Ctx) {
 
 const salesSums = async (tx: Tx, tenantId: string, from: string, to: string) => {
   const result = await tx.execute(sql`
-    select currency, coalesce(sum(total - returned_total), 0) as revenue
+    select currency, coalesce(sum(net_revenue), 0) as revenue
     from sales
     where tenant_id = ${tenantId} and status = 'validated'
       and sale_date between ${from}::date and ${to}::date
@@ -61,6 +62,10 @@ export async function overview(ctx: Ctx) {
       for (const row of rows) if (row.currency === "USD" || row.currency === "CDF") out[row.currency] = Number(row.total);
       return out;
     };
+    const collected = await tx.execute(sql`
+      select currency, coalesce(sum(tax_total - returned_tax) filter (where sale_date >= ${monthFrom}::date), 0) as month, coalesce(sum(tax_total - returned_tax), 0) as total from sales
+      where tenant_id = ${ctx.tenantId} and status = 'validated' and sale_date between ${yearFrom}::date and ${asOf}::date group by currency`);
+    const { taxes = [], invoiceTaxes = { enabled: false } } = await getConfig(tx, ctx.tenantId);
     const purchasesByCurrency = currencyTotals(supplierInvoices.rows as { currency: string; total: string }[]);
     const expensesByCurrency = currencyTotals(expenses.rows as { currency: string; total: string }[]);
     const result = await periodResult(tx, ctx.tenantId, yearFrom, asOf);
@@ -97,6 +102,7 @@ export async function overview(ctx: Ctx) {
       purchases: purchasesByCurrency,
       expenses: expensesByCurrency,
       taxTotals,
+      invoiceTaxes: { taxes, ...invoiceTaxes, month: currencyTotals((collected.rows as { currency: string; month: string }[]).map((r) => ({ currency: r.currency, total: r.month }))), year: currencyTotals(collected.rows as { currency: string; total: string }[]) },
       accountingResult: { amount: result.netResult, currency: "USD", note: "Résultat issu de la comptabilité existante, dont la devise de base est actuellement USD." },
       estimatedTax: null,
       estimatedTaxNote: "Aucun calcul automatique : régime et règles applicables à valider par un professionnel fiscal en RDC.",

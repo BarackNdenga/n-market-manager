@@ -50,6 +50,8 @@ export const STATUS_LABELS: Record<string, string> = {
   approved: "Approuvé", pending: "En attente de contrôle", quarantine: "Quarantaine",
   active: "Actif", completed_b: "Terminé", suspended: "Suspendu", done: "Réalisée",
 };
+/** Nature des mouvements de trésorerie. */
+export const FIN_KIND_LABELS: Record<string, string> = { customer_payment: "Paiement client", supplier_payment: "Paiement fournisseur", expense: "Dépense", income: "Recette", asset_purchase: "Achat d'immobilisation", asset_sale: "Vente d'immobilisation", deposit_in: "Consigne reçue", deposit_out: "Consigne remboursée", transfer_in: "Transfert (entrée)", transfer_out: "Transfert (sortie)", refund: "Remboursement", training_payment: "Paiement accompagnement", reversal: "Annulation", marketer_commission: "Commission marketeur", tax_payment: "Paiement d'impôt" };
 export const KIND_LABELS: Record<string, string> = {
   raw_material: "Matière première", packaging: "Emballage", semi_finished: "Produit semi-fini", finished: "Produit fini",
 };

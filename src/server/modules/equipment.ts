@@ -3,13 +3,13 @@ import { z } from "zod";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { withTenant, type Tx } from "@/server/db/tx";
 import { equipment, equipmentLogs } from "@/db/schema";
-import { audit, badRequest, notFound, today, type Ctx } from "@/server/lib/core";
+import { audit, badRequest, notFound, today, patchOf, type Ctx } from "@/server/lib/core";
 
 const optStr = z.string().trim().nullish().transform((v) => v || null);
 export const equipmentSchema = z.object({
   name: z.string().trim().min(2, "Nom requis"), code: optStr, notes: optStr, cleaningRequired: z.boolean().default(false), maintenanceEveryDays: z.number().int().min(1).max(3650).nullish(),
 });
-export const equipmentPatchSchema = equipmentSchema.partial().extend({ active: z.boolean().optional() });
+export const equipmentPatchSchema = patchOf(equipmentSchema).extend({ active: z.boolean().optional() });
 export const logSchema = z.object({
   type: z.enum(["maintenance", "cleaning", "breakdown"]), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), description: optStr, performedBy: optStr,
 }).refine((v) => v.type === "cleaning" || v.description, "Décrivez la panne ou l'entretien réalisé.");

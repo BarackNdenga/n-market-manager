@@ -6,9 +6,10 @@ import { api, newKey, useApi, useToast } from "@/lib/client";
 import { Button, Card, ErrorBox, Field, PageHeader, inputCls } from "@/components/ui";
 import { fmtMoney, fmtNum, PAYMENT_METHODS, todayKinshasa } from "@/lib/format";
 
+import { computeTaxes, type TaxRate } from "@/lib/taxes";
 import { UnitSelect, unitFactor, type UnitDef } from "@/components/units";
 
-type Prod = { id: string; name: string; sku: string; unit: string; units?: UnitDef[]; kind: string; salePrice: number; stockQty: number };
+type Prod = { id: string; name: string; sku: string; unit: string; units?: UnitDef[]; kind: string; salePrice: number; stockQty: number; taxExempt: boolean };
 type Line = { productId: string; unit: string; qty: string; unitPrice: string; discount: string };
 const empty = (): Line => ({ productId: "", unit: "", qty: "1", unitPrice: "", discount: "0" });
 
@@ -18,7 +19,7 @@ export default function NewSalePage() {
   const customers = useApi<{ id: string; name: string; balanceUsd: number }[]>("/customers");
   const accounts = useApi<{ id: string; name: string; currency: string }[]>("/finance/accounts");
   const posList = useApi<{ id: string; name: string }[]>("/pos");
-  const settings = useApi<{ fxRate: string }>("/admin/settings");
+  const settings = useApi<{ fxRate: string; operationalConfig?: { taxes?: TaxRate[]; invoiceTaxes?: { enabled: boolean } } }>("/admin/settings");
   const [currency, setCurrency] = useState("USD");
   const [customerId, setCustomerId] = useState("");
   const [posId, setPosId] = useState("");
@@ -36,7 +37,8 @@ export default function NewSalePage() {
   const sellable = (products.data ?? []).filter((p) => ["finished", "semi_finished"].includes(p.kind));
   const lineTotal = (l: Line) => Math.max(0, Number(l.qty) * Number(l.unitPrice) - Number(l.discount || 0));
   const subtotal = lines.reduce((s, l) => s + lineTotal(l), 0);
-  const total = Math.max(0, subtotal - Number(discount || 0));
+  const rules = settings.data?.operationalConfig; const taxed = computeTaxes(lines.map((l) => ({ amount: lineTotal(l), exempt: sellable.find((p) => p.id === l.productId)?.taxExempt })), Math.min(subtotal, Number(discount || 0)), rules?.invoiceTaxes?.enabled ? rules.taxes ?? [] : []);
+  const total = taxed.total;
   const accs = useMemo(() => (accounts.data ?? []).filter((a) => a.currency === currency), [accounts.data, currency]);
   const paidNum = paid === "" ? total : Number(paid);
   const setLine = (i: number, patch: Partial<Line>) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
@@ -93,7 +95,7 @@ export default function NewSalePage() {
           <Card title="Règlement">
             <div className="space-y-3">
               <Field label="Remise globale"><input type="number" min="0" step="any" className={inputCls} value={discount} onChange={(e) => setDiscount(e.target.value)} /></Field>
-              <div className="rounded-lg bg-navy-50 p-3 text-sm"><div className="flex justify-between"><span>Sous-total</span><span>{fmtMoney(subtotal, currency)}</span></div><div className="mt-1 flex justify-between text-base font-bold text-navy-900"><span>TOTAL</span><span>{fmtMoney(total, currency)}</span></div></div>
+              <div className="rounded-lg bg-navy-50 p-3 text-sm"><div className="flex justify-between"><span>Sous-total</span><span>{fmtMoney(subtotal, currency)}</span></div>{taxed.lines.map((t) => <div key={t.code} className="flex justify-between text-slate-600"><span>{t.label} ({fmtNum(t.ratePct, 2)} %){rules?.taxes?.find((x) => x.code === t.code)?.includedInPrice ? ", comprise" : ""}</span><span>{fmtMoney(t.amount, currency)}</span></div>)}<div className="mt-1 flex justify-between text-base font-bold text-navy-900"><span>TOTAL</span><span>{fmtMoney(total, currency)}</span></div></div>
               <Field label="Compte encaissé"><select className={inputCls} value={accountId} onChange={(e) => setAccountId(e.target.value)}><option value="">—</option>{accs.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>
               <Field label="Montant payé maintenant" help="Laisser vide = payé en totalité ; 0 = vente à crédit"><input type="number" min="0" step="any" className={inputCls} placeholder={String(total)} value={paid} onChange={(e) => setPaid(e.target.value)} /></Field>
               <Field label="Mode de paiement"><select className={inputCls} value={method} onChange={(e) => setMethod(e.target.value)}>{Object.entries(PAYMENT_METHODS).filter(([k]) => k !== "credit").map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>

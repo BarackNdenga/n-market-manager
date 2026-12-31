@@ -149,14 +149,14 @@ export type FieldDef = {
 type FormModalProps = {
   open: boolean; onClose: () => void; title: string; fields: FieldDef[]; initial?: Record<string, unknown>;
   /** `key` reste identique tant que le formulaire est ouvert : un renvoi après coupure n'enregistre pas deux fois. */
-  onSubmit: (values: Record<string, unknown>, key: string) => Promise<unknown>; submitLabel?: string; wide?: boolean;
+  onSubmit: (values: Record<string, unknown>, key: string) => Promise<unknown>; submitLabel?: string; wide?: boolean; /** Modification d'une fiche : un champ vidé est envoyé à null pour être effacé. */ clearable?: boolean;
 };
 export function FormModal(props: FormModalProps) {
   if (!props.open) return null;
   return <FormModalContent {...props} />;
 }
 
-function FormModalContent({ open, onClose, title, fields, initial, onSubmit, submitLabel = "Enregistrer", wide }: FormModalProps) {
+function FormModalContent({ open, onClose, title, fields, initial, onSubmit, submitLabel = "Enregistrer", wide, clearable }: FormModalProps) {
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<Record<string, unknown>>({ defaultValues: initial });
   const [err, setErr] = useState("");
   const [key] = useState(() => crypto.randomUUID());
@@ -170,6 +170,7 @@ function FormModalContent({ open, onClose, title, fields, initial, onSubmit, sub
       else if (f.type === "select") v[f.name] = x === "" ? undefined : x;
       else v[f.name] = x === "" ? (f.required ? "" : undefined) : x;
     }
+    if (clearable) for (const f of fields) if (v[f.name] === undefined && initial?.[f.name] != null && initial[f.name] !== "") v[f.name] = null;
     try { await onSubmit(v, key); onClose(); } catch (e) { setErr((e as Error).message); }
   });
   return (

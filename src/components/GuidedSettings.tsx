@@ -10,10 +10,23 @@ import { GUIDES, SETTINGS, searchHelp, type Setting, type Settings, type Setting
 
 const display = (s: Setting, v: SettingValue) => {
   if (s.zero && !v) return s.zero;
+  if (s.type === "image") return v ? "Image enregistrée" : "Aucune image";
   if (v === undefined || v === "" || (Array.isArray(v) && !v.length)) return "Non renseigné";
   const label = (x: string) => s.options?.find((o) => o.value === x)?.label ?? x;
   return Array.isArray(v) ? v.map(label).join(", ") : typeof v === "number" ? `${fmtNum(v)}${s.unit ? ` ${s.unit}` : ""}` : label(v);
 };
+
+/** Réduit une image à 400 pixels au plus, sans rien envoyer avant l'enregistrement. */
+async function shrinkImage(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file).catch(() => { throw new Error("Cette image est illisible. Choisissez un fichier PNG ou JPEG."); });
+  const k = Math.min(1, 400 / Math.max(bitmap.width, bitmap.height)), canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * k)); canvas.height = Math.max(1, Math.round(bitmap.height * k));
+  const g = canvas.getContext("2d")!; g.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const png = canvas.toDataURL("image/png"); if (png.length <= 200_000) return png;
+  g.globalCompositeOperation = "destination-over"; g.fillStyle = "#fff"; g.fillRect(0, 0, canvas.width, canvas.height);
+  const jpeg = canvas.toDataURL("image/jpeg", 0.8); if (jpeg.length > 200_000) throw new Error("Image trop lourde : choisissez un logo plus simple.");
+  return jpeg;
+}
 
 function SettingWizard({ setting: s, settings, onClose, done }: { setting: Setting; settings: Settings; onClose: () => void; done: () => void }) {
   const toast = useToast();
@@ -24,6 +37,7 @@ function SettingWizard({ setting: s, settings, onClose, done }: { setting: Setti
   const problem = s.type === "number" && (parsed === undefined || Number.isNaN(parsed)) ? "Saisissez un nombre."
     : s.type === "number" && s.min !== undefined && Number(parsed) < s.min ? `Valeur minimale : ${s.min}.`
     : s.type === "number" && s.max !== undefined && Number(parsed) > s.max ? `Valeur maximale : ${s.max}.`
+    : s.pattern && !s.pattern.re.test(String(parsed ?? "")) ? s.pattern.message
     : s.integer && !Number.isInteger(parsed) ? "Saisissez un nombre entier."
     : s.type === "multi" && !(parsed as string[]).length ? "Gardez au moins un choix."
     : (s.type === "select" || s.key === "name") && !parsed ? "Ce paramètre est obligatoire." : "";
@@ -45,7 +59,14 @@ function SettingWizard({ setting: s, settings, onClose, done }: { setting: Setti
           {s.type === "multi" ? <fieldset className="space-y-1"><legend className="mb-1 text-sm font-medium text-slate-700">Nouvelle valeur</legend>{s.options!.map((o) => <label key={o.value} className="flex items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4" checked={(value as string[]).includes(o.value)} onChange={(e) => setValue(e.target.checked ? [...(value as string[]), o.value] : (value as string[]).filter((x) => x !== o.value))} />{o.label}</label>)}</fieldset>
             : <Field label={`Nouvelle valeur${s.unit ? ` (${s.unit})` : ""}`} help={s.values}>{s.type === "select"
               ? <select className={inputCls} value={String(value)} onChange={(e) => setValue(e.target.value)}><option value="">— Choisir —</option>{s.options!.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
+              : s.type === "longtext" ? <textarea className={inputCls} rows={5} maxLength={1000} value={String(value ?? "")} onChange={(e) => setValue(e.target.value)} />
+              : s.type === "image" ? <div className="space-y-2">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                {value ? <img src={String(value)} alt="Aperçu du logo" className="h-20 rounded border border-slate-200 bg-white object-contain p-1" /> : null}
+                <input className={inputCls} type="file" accept="image/png,image/jpeg" onChange={async (e) => { const f = e.target.files?.[0]; if (!f) return; setErr(""); try { setValue(await shrinkImage(f)); } catch (x) { setErr((x as Error).message); } }} />
+                {value ? <Button size="sm" variant="ghost" onClick={() => setValue("")}>Retirer l&apos;image</Button> : null}</div>
               : <input className={inputCls} type={s.type} step="any" min={s.min} max={s.max} value={String(value ?? "")} onChange={(e) => setValue(e.target.value)} />}</Field>}
+          {err && <p className="mt-2 text-sm text-red-600">{err}</p>}
           {!same && problem && <p className="mt-2 text-sm text-red-600">{problem}</p>}
           {!same && !problem && <p className="mt-2 text-sm font-medium text-navy-900" aria-live="polite">{previewText}</p>}
         </div>
@@ -60,9 +81,9 @@ function SettingWizard({ setting: s, settings, onClose, done }: { setting: Setti
   );
 }
 
-export function GuidedSettings() {
+export function GuidedSettings({ question = "" }: { question?: string }) {
   const { data, reload } = useApi<Settings>("/admin/settings"); const rates = useApi<Record<string, unknown>[]>("/admin/exchange-rates");
-  const [q, setQ] = useState(""); const [open, setOpen] = useState<string | null>(null); const [guide, setGuide] = useState<string | null>(null);
+  const [q, setQ] = useState(question); const [open, setOpen] = useState<string | null>(null); const [guide, setGuide] = useState<string | null>(null);
   if (!data) return <Spinner />;
   const setting = SETTINGS.find((s) => s.key === open); const help = GUIDES.find((g) => g.key === guide); const hits = q.trim() ? searchHelp(q) : [];
   const groups = [...new Set(SETTINGS.map((s) => s.group))];

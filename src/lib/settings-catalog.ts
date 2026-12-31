@@ -3,12 +3,14 @@
  * Pour en ajouter un : le faire lire par le module concerné (server/modules/config.ts), le tester, puis le décrire ici.
  * Il n'existe volontairement aucune réinitialisation générale.
  */
+import { DOCUMENT_PREFIXES } from "@/lib/settings-schema";
+
 export type SettingValue = string | number | string[] | undefined;
  
 export type Settings = Record<string, any>;
 export type Setting = {
   key: string; group: string; label: string; keywords: string;
-  type: "text" | "number" | "select" | "multi"; options?: { value: string; label: string }[]; min?: number; max?: number; integer?: boolean; unit?: string;
+  type: "text" | "longtext" | "image" | "number" | "select" | "multi"; pattern?: { re: RegExp; message: string }; /** Exemple valable, pour les tests. */ sample?: string; options?: { value: string; label: string }[]; min?: number; max?: number; integer?: boolean; unit?: string;
   /** Texte affiché quand la valeur est 0 ou absente (paramètre inactif). */ zero?: string;
   purpose: string; how: string; values: string; needs: string; modules: string[]; impact: string; checks: string;
   read: (s: Settings) => SettingValue; toPatch: (v: SettingValue, s: Settings) => Settings; preview: (v: SettingValue, s: Settings) => string;
@@ -27,6 +29,9 @@ const THRESHOLDS = { purchase: 0, adjustment: 0, loss: 0 };
 const approval = (name: keyof typeof THRESHOLDS) => make((s) => s.operationalConfig?.approvalThresholds?.[name], (v, s) => ({ operationalConfig: { approvalThresholds: { ...THRESHOLDS, ...(s.operationalConfig?.approvalThresholds ?? {}), [name]: v } } }));
 const MARKETER = { stockLimit: 0, commissionType: "percentage", commissionValue: 0 };
 const marketer = (name: keyof typeof MARKETER) => make((s) => s.operationalConfig?.marketer?.[name], (v, s) => ({ operationalConfig: { marketer: { ...MARKETER, ...(s.operationalConfig?.marketer ?? {}), [name]: v } } }));
+
+const documents = (name: "logo" | "footer" | "terms") => make((s) => s.operationalConfig?.documents?.[name] || undefined, (v) => ({ operationalConfig: { documents: { [name]: v ?? "" } } }));
+const prefix = (key: string, standard: string) => make((s) => s.operationalConfig?.documents?.prefixes?.[key] ?? standard, (v) => ({ operationalConfig: { documents: { prefixes: { [key]: v } } } }));
 
 const DOCS = ["Ventes (commandes)", "Rapports PDF et Excel"];
 const identity = (key: string, label: string, needs: string, keywords = ""): Meta => ({
@@ -52,6 +57,39 @@ export const SETTINGS: Setting[] = [
   legal("rccm")({ ...identity("rccm", "Numéro RCCM", "Votre extrait du Registre du commerce.", "registre commerce"), modules: DOCS, how: "Repris sur les rapports. Pour les factures, c'est la valeur du profil fiscal (page Fiscalité) qui est utilisée." }),
   legal("idnat")({ ...identity("idnat", "Identification nationale", "Votre attestation d'identification nationale.", "id nat"), modules: DOCS, how: "Repris sur les rapports. Pour les factures, c'est la valeur du profil fiscal (page Fiscalité) qui est utilisée." }),
   legal("nif")({ ...identity("nif", "Numéro d'impôt (NIF)", "L'attestation délivrée par l'administration fiscale.", "impôt fiscal"), modules: DOCS, how: "Repris sur les rapports. Sur les factures, le NIF n'apparaît que s'il est marqué « enregistré » dans le profil fiscal." }),
+  documents("logo")({
+    key: "documents.logo", group: "Documents", label: "Logo", keywords: "logo image facture document modèle personnaliser en-tête", type: "image", sample: "data:image/png;base64,AAAA",
+    purpose: "Place votre logo en haut des documents PDF.", how: "L'image est réduite dans votre navigateur, puis imprimée sur les factures, reçus, bons, rapports et certificats.", values: "Image PNG ou JPEG. Un fond blanc ou transparent donne le meilleur résultat.",
+    needs: "Le fichier de votre logo.", modules: ["Factures et reçus", "Rapports PDF", "Certificats"], impact: "Tous les PDF générés ensuite portent le logo, y compris une ancienne facture réimprimée.", checks: "Ouvrez une facture PDF et vérifiez que le logo est lisible.",
+    preview: (v) => (v ? "Ce logo apparaîtra en haut de vos documents." : "Vos documents n'auront plus de logo."),
+  }),
+  documents("terms")({
+    key: "documents.terms", group: "Documents", label: "Conditions sur les factures", keywords: "conditions mentions paiement facture texte modèle personnaliser", type: "longtext",
+    purpose: "Rappelle vos conditions au client.", how: "Le texte est imprimé sous le total des factures et des devis.", values: "Texte libre, 1 000 caractères au maximum.", needs: "Vos conditions de paiement, de retour ou de garantie.",
+    modules: ["Factures", "Devis"], impact: "Le texte apparaît aussi si vous réimprimez une ancienne facture.", checks: "Ouvrez une facture PDF et relisez le texte.",
+  }),
+  documents("footer")({
+    key: "documents.footer", group: "Documents", label: "Pied de page des documents", keywords: "pied page mention document facture personnaliser modèle", type: "text",
+    purpose: "Remplace la phrase imprimée en bas de chaque page.", how: "La date de création et le numéro de page restent ajoutés après votre texte.", values: "Texte court, 200 caractères au maximum.", needs: "La phrase ou la mention à afficher.",
+    modules: ["Tous les documents PDF"], impact: "Tous les PDF générés ensuite portent ce texte.", checks: "Ouvrez un reçu PDF et regardez le bas de la page.",
+  }),
+  ...DOCUMENT_PREFIXES.map((d) => prefix(d.key, d.standard)({
+    key: `documents.prefix.${d.key}`, group: "Documents", label: `Préfixe des numéros : ${d.label.toLowerCase()}`, keywords: `préfixe numéro numérotation document ${d.label}`, type: "text", sample: "NM",
+    pattern: { re: /^[A-Z0-9]([A-Z0-9-]{0,8}[A-Z0-9])?$/, message: "1 à 10 lettres majuscules, chiffres ou tirets." },
+    purpose: "Choisit les premières lettres du numéro.", how: `Le numéro garde la forme préfixe, année, numéro d'ordre. Le préfixe de départ est ${d.standard}.`, values: "1 à 10 lettres majuscules, chiffres ou tirets.", needs: "Un préfixe différent pour chaque type de document.",
+    modules: [d.label], impact: "Les nouveaux numéros l'utilisent. La suite continue sans trou et les anciens numéros ne changent pas.", checks: "Créez un document et vérifiez son numéro.",
+    preview: (v) => `Le prochain numéro commencera par ${v}-, avec la même suite.`,
+  })),
+  config("entryApproval")({
+    key: "accounting.entryApproval", group: "Comptabilité", label: "Validation des écritures manuelles", keywords: "écriture comptable validation double contrôle manuelle brouillon", type: "select", options: [{ value: "none", label: "Enregistrée tout de suite" }, { value: "required", label: "Validée par une autre personne" }],
+    purpose: "Fait contrôler chaque écriture manuelle avant qu'elle compte.", how: "L'écriture attend dans Comptabilité, onglet « À valider ». Une autre personne ayant le droit de valider l'accepte ou la refuse avec un motif.", values: "Enregistrement direct, ou validation par une autre personne.",
+    needs: "Au moins deux personnes : une qui saisit, une qui valide.", modules: ["Comptabilité"], impact: "S'applique aux prochaines écritures manuelles. Les écritures automatiques des ventes, achats et dépenses ne sont pas concernées.", checks: "Saisissez une écriture d'essai et vérifiez qu'elle attend une validation.",
+  }),
+  make((s) => s.operationalConfig?.receivableAlertDays ?? 30, (v) => ({ operationalConfig: { receivableAlertDays: v } }))({
+    key: "sales.receivableAlert", group: "Ventes", label: "Alerte de facture impayée", keywords: "facture impayée créance client retard relance alerte", type: "number", min: 0, max: 365, integer: true, unit: "jours", zero: "Désactivée",
+    purpose: "Rappelle les factures que vos clients n'ont pas payées.", how: "Une notification apparaît quand une facture garde un solde après ce nombre de jours.", values: "Nombre entier de 0 à 365. 0 désactive l'alerte.", needs: "Le délai que vous accordez d'habitude à vos clients.",
+    modules: ["Ventes", "Notifications"], impact: "Seules les alertes changent : aucune facture n'est modifiée ni bloquée.", checks: "Ouvrez la cloche des notifications.", preview: (v) => (Number(v) > 0 ? `Une facture impayée depuis ${v} jours sera signalée.` : "Les factures impayées ne seront plus signalées."),
+  }),
   field("fxRate")({
     key: "fxRate", group: "Devises", label: "Taux de change (CDF pour 1 USD)", keywords: "taux change dollar franc devise cdf usd conversion", type: "number", min: 1, unit: "CDF",
     purpose: "Convertit les opérations en francs congolais vers le dollar, votre devise de référence.", how: "Chaque opération garde le taux en vigueur à sa date. Le changement prend effet aujourd'hui et l'ancien taux reste dans l'historique.",
@@ -129,14 +167,14 @@ export const GUIDES: Guide[] = [
   { key: "posting-rules", title: "Modifier une règle d'imputation comptable", keywords: "règle imputation comptable compte automatique écriture", href: "/comptabilite", steps: ["Créez d'abord le compte dans le plan comptable s'il n'existe pas.", "Ouvrez l'onglet « Règles d'imputation » et choisissez le compte de l'opération.", "La règle vaut pour les nouvelles écritures. Faites-la valider par votre comptable."] },
   { key: "recipe", title: "Configurer une recette", keywords: "configurer créer modifier recette fiche technique ingrédient composition production", href: "/production", steps: ["Créez d'abord les matières, les emballages et le produit fabriqué dans Produits.", "Dans Production, cliquez sur « Recette » et indiquez la quantité obtenue par lot de base.", "Ajoutez chaque ingrédient avec sa quantité dans l'unité du produit.", "Toute modification crée une nouvelle version : les ordres déjà planifiés gardent la leur."] },
   { key: "warehouse", title: "Ajouter un entrepôt", keywords: "ajouter créer entrepôt dépôt magasin emplacement stock", href: "/stocks", steps: ["Ouvrez Stocks, puis « Entrepôt ».", "Donnez un nom distinct au nouvel entrepôt.", "Utilisez « Transfert » pour y envoyer du stock. La production et les achats passent toujours par l'entrepôt principal."] },
-  { key: "invoice", title: "Personnaliser une facture", keywords: "personnaliser facture document en-tête modèle nif rccm logo", href: "/administration", steps: ["Dans Paramètres guidés, renseignez la raison sociale, l'adresse, le téléphone et l'e-mail.", "Dans Fiscalité, complétez le profil : RCCM, identification nationale et NIF enregistré y sont repris.", "Ouvrez une vente et téléchargez la facture PDF pour contrôler l'en-tête.", "Le logo et la mise en page ne sont pas encore modifiables."] },
+  { key: "invoice", title: "Personnaliser une facture", keywords: "personnaliser facture document en-tête modèle nif rccm logo", href: "/administration", steps: ["Dans Paramètres guidés, groupe « Documents », ajoutez votre logo, vos conditions et le pied de page.", "Renseignez la raison sociale, l'adresse, le téléphone et l'e-mail.", "Dans Fiscalité, complétez le profil : RCCM, identification nationale et NIF enregistré y sont repris.", "Ouvrez une vente et téléchargez la facture PDF pour contrôler l'en-tête.", "Le logo et la mise en page ne sont pas encore modifiables."] },
   { key: "roles", title: "Modifier les droits d'un rôle", keywords: "droit permission rôle accès utilisateur autorisation", href: "/administration", steps: ["Ouvrez Administration, onglet « Rôles et permissions ».", "Choisissez le rôle, cochez ou décochez les droits, puis enregistrez.", "Le changement s'applique immédiatement à toutes les personnes de ce rôle."] },
   { key: "opening-stock", title: "Saisir un stock initial", keywords: "stock initial ouverture départ reprise quantité", href: "/stocks", steps: ["Ouvrez Stocks, puis « Ajustement ».", "Choisissez la nature « Stock initial », la quantité et le coût unitaire.", "La contrepartie est le report à nouveau : votre bénéfice n'est pas gonflé."] },
   { key: "currency-exchange", title: "Échanger des dollars contre des francs", keywords: "change échanger dollar franc transfert caisse devise", href: "/finances", steps: ["Ouvrez Finances, puis « Transfert interne ».", "Choisissez les deux caisses, le montant sorti et le montant réellement reçu.", "Le taux obtenu est enregistré. L'opération n'est ni une recette ni une dépense."] },
 ];
 
 const STOP = new Set(["comment", "pour", "dans", "les", "des", "une", "mon", "mes", "faire", "modifier", "changer", "est", "que", "qui", "sur", "avec", "puis", "peut"]);
-const words = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !STOP.has(w)).map((w) => (w.length > 4 ? w.replace(/s$/, "") : w));
+export const words = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !STOP.has(w)).map((w) => (w.length > 4 ? w.replace(/s$/, "") : w));
 export type HelpHit = { key: string; title: string; kind: "setting" | "guide" };
 /** Recherche locale par mots : le titre compte plus que les mots-clés. */
 export function searchHelp(query: string): HelpHit[] {

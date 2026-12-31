@@ -3,12 +3,15 @@ import { z } from "zod";
 import { route, addPublic, qs, openApiDocument } from "./router";
 import { SESSION_COOKIE, login, logout, readCookie, rateLimit } from "@/server/auth/auth";
 import { withTenant } from "@/server/db/tx";
-import { audit, today, AppError } from "@/server/lib/core";
+import { audit, forbidden, notFound, today, AppError } from "@/server/lib/core";
 import { requiredPrice, requiredPriceForProfit } from "@/lib/cost-engine";
 import * as admin from "@/server/modules/admin";
 import { configurationDiagnostic } from "@/server/modules/diagnostic";
 import * as acc from "@/server/modules/accounting";
+import * as drafts from "@/server/modules/entry-drafts";
+import * as statements from "@/server/modules/statements";
 import * as closures from "@/server/modules/closures";
+import * as deposits from "@/server/modules/deposits";
 import * as packaging from "@/server/modules/packaging";
 import * as assets from "@/server/modules/assets";
 import * as stock from "@/server/modules/stock";
@@ -22,7 +25,12 @@ import * as sales from "@/server/modules/sales";
 import * as pos from "@/server/modules/pos";
 import * as trace from "@/server/modules/traceability";
 import * as training from "@/server/modules/training";
+import * as notif from "@/server/modules/notifications";
+import * as assistant from "@/server/modules/assistant";
+import { analysis } from "@/server/modules/analysis";
 import * as reports from "@/server/modules/reports";
+import * as budget from "@/server/modules/budget";
+import * as invoiceTaxes from "@/server/modules/invoice-taxes";
 import * as tax from "@/server/modules/tax";
 import * as marketers from "@/server/modules/marketers";
 import * as exp from "@/server/modules/exports";
@@ -37,6 +45,12 @@ const file = (buf: Buffer, type: string, name: string) =>
 const PDF = "application/pdf";
 const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const lim = (q: URLSearchParams) => ({ from: qs(q, "from"), to: qs(q, "to") });
+/** Période demandée ; par défaut, du 1er janvier à aujourd'hui. Une date mal écrite est refusée. */
+const periodOf = (q: URLSearchParams) => {
+  const to = qs(q, "to") ?? today(), from = qs(q, "from") ?? `${to.slice(0, 4)}-01-01`;
+  if (![from, to].every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d))) || from > to) throw new AppError("Période invalide : vérifiez les deux dates.", 400, "BAD_REQUEST");
+  return { from, to };
+};
 
 // ───────────── Authentification ─────────────
 const loginSchema = z.object({ email: z.string().email("E-mail invalide"), password: z.string().min(1) });
@@ -64,7 +78,7 @@ addPublic("POST", "/auth/admin-invitations/accept", { summary: "Accepter une inv
   return admin.acceptAdminInvitation(body);
 });
 route.get("/auth/me", { summary: "Utilisateur courant", tag: "Authentification", auth: "user" }, async ({ auth }) => ({ user: auth.user }));
-addPublic("GET", "/openapi.json", { summary: "Documentation OpenAPI", tag: "Système" }, async ({ origin }) => openApiDocument(origin));
+route.get("/openapi.json", { summary: "Documentation OpenAPI", tag: "Système", auth: "tenant" }, async ({ origin }) => openApiDocument(origin));
 
 // ───────────── Plateforme (super administrateur) ─────────────
 route.get("/platform/tenants", { summary: "Liste des entreprises", tag: "Plateforme", auth: "platform" }, async () => admin.listTenants());
@@ -91,12 +105,16 @@ route.get("/dashboard", { summary: "Indicateurs et graphiques", tag: "Tableau de
   const to = qs(query, "to") ?? today();
   return reports.dashboard(ctx, qs(query, "from") ?? addDays(to, -29), to);
 });
+route.get("/assistant", { summary: "Questions que cette personne peut poser", tag: "Assistant", auth: "tenant" }, async ({ ctx }) => assistant.suggestions(ctx));
+route.post("/assistant", { summary: "Interroger les données de l'entreprise (lecture seule)", tag: "Assistant", auth: "tenant", schema: assistant.askSchema }, async ({ ctx, body }) => { rateLimit(`assistant:${ctx.userId}`, 60, 60_000); return assistant.ask(ctx, body.question); });
 route.get("/search", { summary: "Recherche globale", tag: "Tableau de bord", auth: "tenant" }, async ({ ctx, query }) => {
   const q = (qs(query, "q") ?? "").trim();
   return q.length < 2 ? [] : reports.globalSearch(ctx, q);
 });
-route.get("/notifications", { summary: "Notifications", tag: "Tableau de bord", auth: "tenant" }, async ({ ctx }) => reports.listNotifications(ctx));
-route.post("/notifications/read", { summary: "Marquer comme lues", tag: "Tableau de bord", auth: "tenant", schema: z.object({ id: z.string().uuid().optional() }) }, async ({ ctx, body }) => reports.markNotificationsRead(ctx, body.id));
+route.get("/admin/notification-rules", { summary: "Types d'alertes et destinataires", tag: "Administration", perm: "settings.manage" }, async ({ ctx }) => notif.listNotificationRules(ctx));
+route.put("/admin/notification-rules", { summary: "Choisir les alertes et leurs destinataires", tag: "Administration", perm: "settings.manage", schema: notif.notificationRulesSchema }, async ({ ctx, body }) => notif.saveNotificationRules(ctx, body));
+route.get("/notifications", { summary: "Notifications", tag: "Tableau de bord", auth: "tenant" }, async ({ ctx }) => notif.listNotifications(ctx));
+route.post("/notifications/read", { summary: "Marquer comme lues", tag: "Tableau de bord", auth: "tenant", schema: z.object({ id: z.string().uuid().optional() }) }, async ({ ctx, body }) => notif.markNotificationsRead(ctx, body.id));
 
 // ───────────── Produits, clients, fournisseurs ─────────────
 route.get("/products", { summary: "Catalogue produits", tag: "Produits", perm: ["products.view", "stock.view", "production.view"] }, async ({ ctx, query }) => master.listProducts(ctx, { kind: qs(query, "kind"), search: qs(query, "search"), all: query.get("all") === "1" }));
@@ -142,13 +160,16 @@ route.get("/purchase-orders", { summary: "Bons de commande", tag: "Achats", perm
 route.post("/purchase-orders", { summary: "Créer un bon de commande", tag: "Achats", perm: "purchases.manage", schema: purchasing.orderSchema }, async ({ ctx, body }) => purchasing.createOrder(ctx, body));
 route.get("/purchase-orders/:id", { summary: "Détail d'un bon de commande", tag: "Achats", perm: "purchases.view" }, async ({ ctx, params }) => purchasing.getOrder(ctx, params.id));
 route.post("/purchase-orders/:id/receive", { summary: "Réceptionner (stock + dette fournisseur)", tag: "Achats", perm: "purchases.manage", schema: purchasing.receiveSchema }, async ({ ctx, params, body }) => purchasing.receiveOrder(ctx, params.id, body));
-route.post("/purchase-orders/:id/cancel", { summary: "Annuler un bon de commande", tag: "Achats", perm: "purchases.manage", schema: fin.cancelSchema }, async ({ ctx, params, body }) => purchasing.cancelOrder(ctx, params.id, body.reason));
+route.post("/purchase-orders/:id/cancel", { summary: "Annuler un bon de commande", tag: "Achats", perm: "purchases.cancel", schema: fin.cancelSchema }, async ({ ctx, params, body }) => purchasing.cancelOrder(ctx, params.id, body.reason));
 route.get("/supplier-invoices", { summary: "Factures fournisseurs", tag: "Achats", perm: "purchases.view" }, async ({ ctx, query }) => purchasing.listSupplierInvoices(ctx, { status: qs(query, "status"), supplierId: qs(query, "supplierId") }));
 route.post("/supplier-invoices/:id/payments", { summary: "Payer une facture fournisseur", tag: "Achats", perm: ["purchases.manage", "finance.manage"], schema: purchasing.payInvoiceSchema }, async ({ ctx, params, body }) => purchasing.paySupplierInvoice(ctx, params.id, body));
 
 // ───────────── Stocks ─────────────
 route.get("/packaging", { summary: "Suivi des emballages et bouteilles consignées", tag: "Stocks", perm: "stock.view" }, async ({ ctx }) => packaging.packagingOverview(ctx));
 route.post("/packaging/movements", { summary: "Retour, casse ou reprise d'emballages chez un client", tag: "Stocks", perm: "stock.manage", schema: packaging.packagingSchema }, async ({ ctx, body }) => packaging.recordPackaging(ctx, body));
+route.get("/packaging/deposits", { summary: "Consignes d'emballages : soldes par client et opérations", tag: "Stocks", perm: "stock.view" }, async ({ ctx }) => deposits.listDeposits(ctx));
+route.post("/packaging/deposits", { summary: "Encaisser ou rembourser une consigne", tag: "Stocks", perm: "finance.manage", schema: deposits.depositSchema }, async ({ ctx, body }) => deposits.recordDeposit(ctx, body));
+route.post("/packaging/deposits/:id/cancel", { summary: "Annuler une consigne (contre-passation)", tag: "Stocks", perm: "finance.cancel", schema: fin.cancelSchema }, async ({ ctx, params, body }) => deposits.cancelDeposit(ctx, params.id, body.reason));
 route.post("/packaging/movements/:id/cancel", { summary: "Annuler un mouvement d'emballages", tag: "Stocks", perm: "stock.manage", schema: fin.cancelSchema }, async ({ ctx, params, body }) => packaging.cancelPackaging(ctx, params.id, body.reason));
 route.get("/stock/levels", { summary: "Niveaux de stock", tag: "Stocks", perm: ["stock.view", "production.view", "sales.create"] }, async ({ ctx, query }) => stock.stockLevels(ctx, { kind: qs(query, "kind"), search: qs(query, "search") }));
 route.get("/stock/lots", { summary: "Lots", tag: "Stocks", perm: ["stock.view", "traceability.view", "production.view"] }, async ({ ctx, query }) => stock.lotsList(ctx, { productId: qs(query, "productId"), status: qs(query, "status"), search: qs(query, "search"), withStockOnly: query.get("inStock") === "1" }));
@@ -181,7 +202,7 @@ route.post("/productions/:id/complete", { summary: "Valider une production (cons
 route.post("/productions/:id/control", { summary: "Contrôle qualité (approuver / rejeter)", tag: "Production", perm: "quality.control", schema: prod.controlSchema }, async ({ ctx, params, body }) => prod.controlProduction(ctx, params.id, body));
 route.get("/recipes/:id/versions", { summary: "Versions d'une recette", tag: "Production", perm: "production.view" }, async ({ ctx, params }) => prod.recipeVersionsList(ctx, params.id));
 route.get("/productions/:id/needs", { summary: "Besoins en matières et manques", tag: "Production", perm: "production.view" }, async ({ ctx, params }) => prod.productionNeeds(ctx, params.id));
-route.post("/productions/:id/cancel", { summary: "Annuler une production non terminée", tag: "Production", perm: "production.manage", schema: prod.cancelProductionSchema }, async ({ ctx, params, body }) => prod.cancelProduction(ctx, params.id, body.reason));
+route.post("/productions/:id/cancel", { summary: "Annuler une production non terminée", tag: "Production", perm: "production.cancel", schema: prod.cancelProductionSchema }, async ({ ctx, params, body }) => prod.cancelProduction(ctx, params.id, body.reason));
 route.get("/quality-specs", { summary: "Limites qualité validées", tag: "Production", perm: ["production.view", "quality.specs"] }, async ({ ctx }) => prod.listSpecs(ctx));
 route.post("/quality-specs", { summary: "Définir une limite qualité", tag: "Production", perm: "quality.specs", schema: prod.specSchema }, async ({ ctx, body }) => prod.createSpec(ctx, body));
 route.post("/quality-specs/:id/deactivate", { summary: "Désactiver une limite qualité", tag: "Production", perm: "quality.specs" }, async ({ ctx, params }) => prod.deactivateSpec(ctx, params.id));
@@ -220,6 +241,8 @@ route.post("/marketers", { summary: "Configurer un marketeur", tag: "Marketeurs"
 route.post("/marketers/deliveries", { summary: "Remettre du stock à un marketeur", tag: "Marketeurs", perm: "marketers.manage", schema: marketers.deliverySchema }, async ({ ctx, body }) => marketers.deliver(ctx, body));
 route.post("/marketers/settlements", { summary: "Payer une commission marketeur", tag: "Marketeurs", perm: "marketers.manage", schema: marketers.settlementSchema }, async ({ ctx, body }) => marketers.settle(ctx, body));
 
+route.get("/marketers/:id/statement", { summary: "Relevé du stock confié, ventes et règles par produit", tag: "Marketeurs", perm: ["marketers.view", "marketing.view"] }, async ({ ctx, params }) => marketers.statement(ctx, params.id));
+route.put("/marketers/:id/product-rates", { summary: "Commissions propres à certains produits (ventes à venir)", tag: "Marketeurs", perm: "marketers.manage", schema: marketers.productRatesSchema }, async ({ ctx, params, body }) => marketers.setProductRates(ctx, params.id, body));
 route.patch("/marketers/:id", { summary: "Modifier la règle de commission ou le plafond (ventes à venir)", tag: "Marketeurs", perm: "marketers.manage", schema: marketers.marketerPatchSchema }, async ({ ctx, params, body }) => marketers.updateMarketer(ctx, params.id, body));
 route.get("/marketers/settlements", { summary: "Versements de commissions", tag: "Marketeurs", perm: ["marketers.view", "marketing.view"] }, async ({ ctx }) => marketers.listSettlements(ctx));
 route.post("/marketers/settlements/:id/cancel", { summary: "Annuler un versement (contre-passation)", tag: "Marketeurs", perm: "marketers.manage", schema: fin.cancelSchema }, async ({ ctx, params, body }) => marketers.cancelSettlement(ctx, params.id, body.reason));
@@ -233,7 +256,7 @@ route.get("/finance/expenses", { summary: "Dépenses", tag: "Finances", perm: "f
   ...lim(query), category: qs(query, "category"), accountId: qs(query, "accountId"), status: qs(query, "status"), createdBy: qs(query, "createdBy"),
 }));
 route.post("/finance/expenses", { summary: "Enregistrer une dépense", tag: "Finances", perm: "finance.manage", schema: fin.expenseSchema }, async ({ ctx, body }) => fin.createExpense(ctx, body));
-route.post("/finance/expenses/:id/cancel", { summary: "Annuler une dépense (contre-passation)", tag: "Finances", perm: "finance.manage", schema: fin.cancelSchema }, async ({ ctx, params, body }) => fin.cancelExpense(ctx, params.id, body.reason));
+route.post("/finance/expenses/:id/cancel", { summary: "Annuler une dépense (contre-passation)", tag: "Finances", perm: "finance.cancel", schema: fin.cancelSchema }, async ({ ctx, params, body }) => fin.cancelExpense(ctx, params.id, body.reason));
 route.post("/finance/income", { summary: "Enregistrer une recette", tag: "Finances", perm: "finance.manage", schema: fin.incomeSchema }, async ({ ctx, body }) => fin.createIncome(ctx, body));
 route.post("/finance/transfers", { summary: "Transfert interne (ni recette ni dépense)", tag: "Finances", perm: "finance.manage", schema: fin.transferSchema }, async ({ ctx, body }) => fin.createTransfer(ctx, body));
 route.get("/finance/closures/preview", { summary: "Solde théorique et mouvements avant clôture", tag: "Finances", perm: "finance.close" }, async ({ ctx, query }) => fin.closurePreview(ctx, qs(query, "accountId") ?? "", qs(query, "date") ?? today()));
@@ -243,34 +266,55 @@ route.get("/finance/receivables", { summary: "Créances clients", tag: "Finances
 route.get("/finance/payables", { summary: "Dettes fournisseurs", tag: "Finances", perm: ["finance.view", "purchases.view"] }, async ({ ctx }) => fin.payables(ctx));
 route.get("/finance/payments", { summary: "Paiements", tag: "Finances", perm: ["finance.view", "sales.view"] }, async ({ ctx, query }) => fin.listPayments(ctx, { customerId: qs(query, "customerId"), supplierId: qs(query, "supplierId") }));
 
+route.get("/budget", { summary: "Budget et réalisé par mois", tag: "Finances", perm: "finance.view" }, async ({ ctx, query }) => budget.comparison(ctx, qs(query, "from") ?? today().slice(0, 7), qs(query, "to") ?? today().slice(0, 7)));
+route.put("/budget", { summary: "Enregistrer des lignes de budget", tag: "Finances", perm: "finance.manage", schema: budget.budgetSchema }, async ({ ctx, body }) => budget.saveBudget(ctx, body.lines));
+route.get("/forecast", { summary: "Trésorerie prévisionnelle (3, 6, 9 ou 12 mois)", tag: "Finances", perm: "finance.view" }, async ({ ctx, query }) => budget.forecast(ctx, Number(query.get("months") ?? 3)));
+route.put("/forecast/assumptions", { summary: "Hypothèses des scénarios", tag: "Finances", perm: "finance.manage", schema: budget.assumptionsSchema }, async ({ ctx, body }) => budget.saveAssumptions(ctx, body));
+
 // ───────────── Comptabilité ─────────────
 route.get("/accounting/chart", { summary: "Plan comptable", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx }) => acc.chart(ctx));
 route.post("/accounting/chart", { summary: "Ajouter un compte au plan comptable", tag: "Comptabilité", perm: "accounting.manage", schema: acc.glAccountSchema }, async ({ ctx, body }) => acc.addGlAccount(ctx, body));
 route.get("/accounting/entries", { summary: "Journal des écritures", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx, query }) => acc.listEntries(ctx, { ...lim(query), journal: qs(query, "journal") }));
-route.post("/accounting/entries", { summary: "Saisir une écriture (débit = crédit)", tag: "Comptabilité", perm: "accounting.manage", schema: acc.manualEntrySchema }, async ({ ctx, body }) => acc.createManualEntry(ctx, body));
+route.post("/accounting/entries", { summary: "Saisir une écriture (débit = crédit)", tag: "Comptabilité", perm: "accounting.manage", schema: acc.manualEntrySchema }, async ({ ctx, body }) => drafts.submitEntry(ctx, body));
+route.get("/accounting/drafts", { summary: "Écritures en attente de validation", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx }) => drafts.listDrafts(ctx));
+route.post("/accounting/drafts/:id/decision", { summary: "Valider ou refuser une écriture", tag: "Comptabilité", perm: "accounting.validate", schema: drafts.decideSchema }, async ({ ctx, params, body }) => drafts.decideDraft(ctx, params.id, body));
+route.get("/accounting/cash-flow", { summary: "Flux de trésorerie", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx, query }) => { const { from, to } = periodOf(query); return statements.cashFlow(ctx, from, to); });
+route.get("/accounting/export/:kind", { summary: "Exporter un état comptable (PDF ou Excel)", tag: "Comptabilité", perm: "reports.export" }, async ({ ctx, params, query }) => {
+  if (!ctx.permissions.includes("accounting.view")) throw forbidden();
+  const kind = params.kind as statements.Statement; if (!statements.STATEMENTS.includes(kind)) throw notFound("État inconnu");
+  const format = qs(query, "format") === "xlsx" ? "xlsx" as const : "pdf" as const, period = periodOf(query);
+  return file(await statements.exportStatement(ctx, kind, format, { ...period, journal: qs(query, "journal"), code: qs(query, "code") }), format === "pdf" ? PDF : XLSX, `${kind}-${period.from}-${period.to}.${format}`);
+});
+route.get("/accounting/fiscal-years", { summary: "Exercices comptables", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx }) => closures.listFiscalYears(ctx));
+route.post("/accounting/fiscal-years", { summary: "Clôturer un exercice", tag: "Comptabilité", perm: "accounting.validate", schema: closures.fiscalYearSchema }, async ({ ctx, body }) => closures.closeFiscalYear(ctx, body));
+route.post("/accounting/fiscal-years/:id/carry", { summary: "Reporter le résultat à nouveau", tag: "Comptabilité", perm: "accounting.validate", schema: closures.carrySchema }, async ({ ctx, params, body }) => closures.carryForward(ctx, params.id, body));
+route.post("/accounting/fiscal-years/:id/reopen", { summary: "Rouvrir le dernier exercice clôturé", tag: "Comptabilité", perm: "approvals.manage", schema: fin.cancelSchema }, async ({ ctx, params, body }) => closures.reopenFiscalYear(ctx, params.id, body.reason));
 route.get("/accounting/trial-balance", { summary: "Balance générale", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx, query }) => acc.trialBalance(ctx, qs(query, "from") ?? null, qs(query, "to") ?? null));
 route.get("/accounting/ledger", { summary: "Grand livre d'un compte", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx, query }) => acc.ledger(ctx, qs(query, "code") ?? "571", qs(query, "from") ?? null, qs(query, "to") ?? null));
 route.get("/accounting/income-statement", { summary: "Compte de résultat (provisoire)", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx, query }) => acc.incomeStatement(ctx, qs(query, "from") ?? null, qs(query, "to") ?? null));
 route.get("/accounting/balance-sheet", { summary: "Bilan (provisoire)", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx, query }) => acc.balanceSheet(ctx, qs(query, "to") ?? null));
 route.get("/accounting/treasury", { summary: "Tableau de trésorerie", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx, query }) => { const to = qs(query, "to") ?? today(); return acc.treasuryTable(ctx, qs(query, "from") ?? `${to.slice(0, 4)}-01-01`, to); });
 route.get("/accounting/attestations", { summary: "Validations par un professionnel comptable", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx }) => acc.listAttestations(ctx));
-route.post("/accounting/attestations", { summary: "Enregistrer la validation d'une période par un professionnel comptable", tag: "Comptabilité", perm: "accounting.manage", schema: acc.attestationSchema }, async ({ ctx, body }) => acc.addAttestation(ctx, body));
+route.post("/accounting/attestations", { summary: "Enregistrer la validation d'une période par un professionnel comptable", tag: "Comptabilité", perm: "accounting.validate", schema: acc.attestationSchema }, async ({ ctx, body }) => acc.addAttestation(ctx, body));
 
 route.get("/accounting/closures", { summary: "Clôtures comptables", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx }) => closures.listPeriodClosures(ctx));
 route.get("/accounting/closures/checks", { summary: "Contrôles avant la clôture d'un mois", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx, query }) => closures.closingChecks(ctx, qs(query, "period") ?? ""));
-route.post("/accounting/closures", { summary: "Clôturer un mois", tag: "Comptabilité", perm: "accounting.manage", schema: closures.closePeriodSchema }, async ({ ctx, body }) => closures.closePeriod(ctx, body));
+route.post("/accounting/closures", { summary: "Clôturer un mois", tag: "Comptabilité", perm: "accounting.validate", schema: closures.closePeriodSchema }, async ({ ctx, body }) => closures.closePeriod(ctx, body));
 route.post("/accounting/closures/:id/reopen", { summary: "Rouvrir la dernière période clôturée", tag: "Comptabilité", perm: "approvals.manage", schema: fin.cancelSchema }, async ({ ctx, params, body }) => closures.reopenPeriod(ctx, params.id, body.reason));
 route.get("/assets", { summary: "Registre des immobilisations", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx }) => assets.listAssets(ctx));
 route.post("/assets", { summary: "Enregistrer une immobilisation", tag: "Comptabilité", perm: "accounting.manage", schema: assets.assetSchema }, async ({ ctx, body }) => assets.createAsset(ctx, body));
 route.post("/assets/depreciation", { summary: "Enregistrer les amortissements jusqu'à la fin d'un mois", tag: "Comptabilité", perm: "accounting.manage", schema: assets.depreciationSchema }, async ({ ctx, body }) => assets.postDepreciation(ctx, body.period));
+route.post("/assets/:id/disposal", { summary: "Vendre un bien ou le mettre au rebut", tag: "Comptabilité", perm: "accounting.manage", schema: assets.disposalSchema }, async ({ ctx, params, body }) => assets.disposeAsset(ctx, params.id, body));
+route.post("/assets/:id/disposal/cancel", { summary: "Annuler la sortie d'un bien", tag: "Comptabilité", perm: "accounting.validate", schema: fin.cancelSchema }, async ({ ctx, params, body }) => assets.cancelDisposal(ctx, params.id, body.reason));
 route.post("/assets/:id/cancel", { summary: "Annuler une immobilisation saisie par erreur", tag: "Comptabilité", perm: "accounting.manage", schema: fin.cancelSchema }, async ({ ctx, params, body }) => assets.cancelAsset(ctx, params.id, body.reason));
 route.get("/accounting/posting-rules", { summary: "Règles d'imputation", tag: "Comptabilité", perm: "accounting.view" }, async ({ ctx }) => acc.listPostingRules(ctx));
 route.put("/accounting/posting-rules/:key", { summary: "Modifier une règle d'imputation (nouvelles écritures)", tag: "Comptabilité", perm: "accounting.manage", schema: acc.postingRuleSchema }, async ({ ctx, params, body }) => acc.setPostingRule(ctx, params.key, body.code));
 route.post("/accounting/openings", { summary: "Reprendre en comptabilité les soldes d'ouverture sans écriture", tag: "Comptabilité", perm: "accounting.manage" }, async ({ ctx }) => acc.postMissingOpenings(ctx));
 
-// ───────────── Fiscalité (aucun taux appliqué automatiquement) ─────────────
+// ───────────── Fiscalité (aucun taux fourni par le logiciel) ─────────────
 route.get("/tax/overview", { summary: "Tableau fiscal, profil, règles et obligations", tag: "Fiscalité", perm: "tax.view" }, async ({ ctx }) => tax.overview(ctx));
 route.patch("/tax/profile", { summary: "Modifier le profil fiscal (administrateur principal)", tag: "Fiscalité", perm: "tax.manage", schema: tax.profileSchema }, async ({ ctx, body }) => tax.updateProfile(ctx, body));
+route.put("/tax/invoice-taxes", { summary: "Taxes appliquées aux factures (administrateur principal)", tag: "Fiscalité", perm: "tax.manage", schema: invoiceTaxes.invoiceTaxesSchema }, async ({ ctx, body }) => invoiceTaxes.saveInvoiceTaxes(ctx, body));
 route.post("/tax/rules", { summary: "Ajouter une version documentée de règle fiscale", tag: "Fiscalité", perm: "tax.manage", schema: tax.ruleSchema }, async ({ ctx, body }) => tax.addRuleVersion(ctx, body));
 route.post("/tax/obligations", { summary: "Créer une obligation fiscale en brouillon", tag: "Fiscalité", perm: "tax.manage", schema: tax.obligationSchema }, async ({ ctx, body }) => tax.createObligation(ctx, body));
 route.post("/tax/obligations/:id/declare", { summary: "Enregistrer manuellement une déclaration", tag: "Fiscalité", perm: "tax.manage", schema: tax.declareSchema }, async ({ ctx, params, body }) => tax.declareObligation(ctx, params.id, body));
@@ -286,6 +330,10 @@ route.post("/beneficiaries", { summary: "Créer un dossier bénéficiaire", tag:
 route.get("/beneficiaries/:id", { summary: "Dossier d'un bénéficiaire", tag: "Accompagnements", perm: "training.view" }, async ({ ctx, params }) => training.beneficiaryDetail(ctx, params.id));
 route.patch("/beneficiaries/:id", { summary: "Modifier un dossier", tag: "Accompagnements", perm: "training.manage", schema: training.beneficiaryPatchSchema }, async ({ ctx, params, body }) => training.updateBeneficiary(ctx, params.id, body));
 route.post("/beneficiaries/:id/notes", { summary: "Ajouter un résultat / une recommandation", tag: "Accompagnements", perm: "training.manage", schema: training.noteSchema }, async ({ ctx, params, body }) => training.addNote(ctx, params.id, body));
+route.patch("/beneficiaries/:id/actions/:noteId", { summary: "Marquer une action comme réalisée ou à faire", tag: "Accompagnements", perm: "training.manage", schema: training.actionDoneSchema }, async ({ ctx, params, body }) => training.setActionDone(ctx, params.id, params.noteId, body.done));
+route.post("/beneficiaries/:id/certificates", { summary: "Délivrer un certificat numéroté", tag: "Accompagnements", perm: "training.certify", schema: training.certificateSchema }, async ({ ctx, params, body }) => training.issueCertificate(ctx, params.id, body));
+route.get("/certificates/:id/certificate.pdf", { summary: "Certificat PDF", tag: "Accompagnements", perm: "training.view" }, async ({ ctx, params, origin }) => file(await exp.certificatePdf(ctx, params.id, origin), PDF, "certificat.pdf"));
+route.post("/certificates/:id/revoke", { summary: "Annuler un certificat (motif obligatoire)", tag: "Accompagnements", perm: "training.certify", schema: fin.cancelSchema }, async ({ ctx, params, body }) => training.revokeCertificate(ctx, params.id, body.reason));
 route.post("/beneficiaries/:id/payments", { summary: "Enregistrer un paiement", tag: "Accompagnements", perm: "training.manage", schema: training.benefPaySchema }, async ({ ctx, params, body }) => training.payBeneficiary(ctx, params.id, body));
 route.get("/beneficiaries/:id/report.pdf", { summary: "Rapport PDF du bénéficiaire", tag: "Accompagnements", perm: "training.view" }, async ({ ctx, params }) => file(await exp.beneficiaryPdf(ctx, params.id), PDF, "accompagnement.pdf"));
 route.get("/training-sessions", { summary: "Séances (calendrier)", tag: "Accompagnements", perm: "training.view" }, async ({ ctx, query }) => training.listSessions(ctx, lim(query)));
@@ -294,16 +342,15 @@ route.patch("/training-sessions/:id", { summary: "Changer le statut d'une séanc
 route.put("/training-sessions/:id/attendance", { summary: "Présences et résultats", tag: "Accompagnements", perm: "training.manage", schema: training.attendanceSchema }, async ({ ctx, params, body }) => training.setAttendance(ctx, params.id, body.rows));
 
 // ───────────── Rapports ─────────────
-const checkType = (t: string) => { if (!reports.REPORT_TYPES.includes(t)) throw new AppError("Type de rapport inconnu.", 404, "NOT_FOUND"); };
-route.get("/reports/:type", { summary: "Rapport (aperçu JSON)", tag: "Rapports", perm: "reports.view" }, async ({ ctx, params, query }) => {
-  checkType(params.type);
-  const to = qs(query, "to") ?? today();
-  return reports.buildReport(ctx, params.type, qs(query, "from") ?? addDays(to, -29), to);
-});
+const filtersOf = (q: URLSearchParams): reports.ReportFilters => {
+  const r = z.object({ productId: z.string().uuid().optional(), posId: z.union([z.string().uuid(), z.literal("warehouse")]).optional(), activity: z.enum(["production", "resale"]).optional(), currency: z.enum(["USD", "CDF"]).optional() })
+    .safeParse(Object.fromEntries(["productId", "posId", "activity", "currency"].map((k) => [k, qs(q, k)])));
+  if (!r.success) throw new AppError("Filtre invalide.", 400, "BAD_REQUEST"); return r.data;
+};
+const lastDays = (q: URLSearchParams) => (qs(q, "from") ? periodOf(q) : { from: addDays(qs(q, "to") ?? today(), -29), to: qs(q, "to") ?? today() });
+route.get("/dashboard/analysis", { summary: "Analyse des ventes filtrée", tag: "Tableau de bord", perm: "dashboard.view" }, async ({ ctx, query }) => { const { from, to } = lastDays(query); return analysis(ctx, from, to, filtersOf(query)); });
+route.get("/reports/:type", { summary: "Rapport (aperçu JSON)", tag: "Rapports", perm: "reports.view" }, async ({ ctx, params, query }) => { const { from, to } = lastDays(query); return reports.buildReport(ctx, params.type, from, to, filtersOf(query)); });
 route.get("/reports/:type/export", { summary: "Export PDF ou Excel d'un rapport", tag: "Rapports", perm: "reports.export" }, async ({ ctx, params, query }) => {
-  checkType(params.type);
-  const to = qs(query, "to") ?? today();
-  const data = await reports.buildReport(ctx, params.type, qs(query, "from") ?? addDays(to, -29), to);
-  if (qs(query, "format") === "xlsx") return file(await exp.reportXlsx(ctx, data), XLSX, `${params.type}.xlsx`);
-  return file(await exp.reportPdf(ctx, data), PDF, `${params.type}.pdf`);
+  const { from, to } = lastDays(query), data = await reports.buildReport(ctx, params.type, from, to, filtersOf(query)), xlsx = qs(query, "format") === "xlsx";
+  return file(xlsx ? await exp.reportXlsx(ctx, data) : await exp.reportPdf(ctx, data), xlsx ? XLSX : PDF, `${params.type}.${xlsx ? "xlsx" : "pdf"}`);
 });

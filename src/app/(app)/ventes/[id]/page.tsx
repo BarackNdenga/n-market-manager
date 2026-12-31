@@ -76,6 +76,7 @@ export default function SaleDetail({ params }: { params: Promise<{ id: string }>
         <Kpi label="Total" value={fmtMoney(s.total, cur)} /><Kpi label="Payé" value={fmtMoney(s.paid, cur)} tone="good" />
         <Kpi label="Retours" value={fmtMoney(s.returnedTotal, cur)} /><Kpi label="Reste à payer" value={fmtMoney(s.balance, cur)} tone={Number(s.balance) > 0 ? "bad" : "good"} />
       </div>
+      {s.taxLines?.length > 0 && <p className="mb-3 text-sm text-slate-600">Dont taxes : {(s.taxLines as R[]).map((t) => `${t.label} ${fmtNum(t.ratePct)} % = ${fmtMoney(t.amount, cur)}`).join(" · ")}. Montant hors taxes : {fmtMoney(Number(s.total) - Number(s.taxTotal), cur)}.</p>}
       <Card title="Lignes et lots concernés" className="mb-4" pad={false}><div className="p-3"><DataTable<R> rows={data.items} columns={[
         { key: "product_name", label: "Produit" }, { key: "qty", label: "Qté", align: "right", render: (i) => `${fmtNum(i.qty)} ${i.unit}` },
         { key: "unit_price", label: "Prix unit.", align: "right", render: (i) => fmtMoney(i.unit_price, cur) }, { key: "discount", label: "Remise", align: "right", render: (i) => fmtMoney(i.discount, cur) },

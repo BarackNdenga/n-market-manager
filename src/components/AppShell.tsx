@@ -5,14 +5,15 @@ import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
 import {
   BarChart3, BookOpen, Boxes, Building2, Calculator, ClipboardList, Factory, GraduationCap, Landmark, LayoutDashboard, LogOut, Menu, QrCode,
-  Search, Settings, ShoppingBag, ShoppingCart, Store, Truck, Users, Wallet, Bell, X, PackageSearch, CheckCircle2, AlertCircle,
+  Search, Settings, Sparkles, ShoppingBag, ShoppingCart, Store, Truck, Users, Wallet, Bell, X, PackageSearch, CheckCircle2, AlertCircle,
 } from "lucide-react";
 import { api, ToastContext, UserContext, useApi, type Toast } from "@/lib/client";
-import { ROLES, type SessionUser } from "@/lib/permissions";
+import { ALL_PERMISSIONS, ROLES, type SessionUser } from "@/lib/permissions";
 import { cx } from "@/components/ui";
 
 const NAV: { href: string; label: string; icon: ReactNode; perm: string | string[] }[] = [
   { href: "/dashboard", label: "Tableau de bord", icon: <LayoutDashboard className="h-4 w-4" />, perm: "dashboard.view" },
+  { href: "/assistant", label: "Assistant", icon: <Sparkles className="h-4 w-4" />, perm: ALL_PERMISSIONS },
   { href: "/ventes", label: "Ventes", icon: <ShoppingCart className="h-4 w-4" />, perm: "sales.view" },
   { href: "/clients", label: "Clients", icon: <Users className="h-4 w-4" />, perm: "customers.view" },
   { href: "/produits", label: "Produits", icon: <PackageSearch className="h-4 w-4" />, perm: "products.view" },

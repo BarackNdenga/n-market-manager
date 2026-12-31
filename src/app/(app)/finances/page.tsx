@@ -1,16 +1,19 @@
 "use client";
-import { useState } from "react";
+import { Suspense, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { ArrowLeftRight, Ban, Lock, Plus, TrendingDown, TrendingUp } from "lucide-react";
 import { api, qstr, useApi, useCan, useToast } from "@/lib/client";
-import { Badge, Button, ConfirmDialog, DataTable, DateRange, FormModal, Kpi, PageHeader, Select, StatusBadge, Tabs } from "@/components/ui";
-import { ACCOUNT_TYPES, EXPENSE_CATEGORIES, fmtDate, fmtMoney, fmtNum } from "@/lib/format";
+import { Badge, Button, ConfirmDialog, DataTable, DateRange, FormModal, Kpi, PageHeader, Select, Spinner, StatusBadge, Tabs } from "@/components/ui";
+import { BudgetTab, ForecastTab } from "@/components/planning";
+import { FIN_KIND_LABELS, ACCOUNT_TYPES, EXPENSE_CATEGORIES, fmtDate, fmtMoney, fmtNum } from "@/lib/format";
 
 type R = Record<string, any>;  
-const KIND: Record<string, string> = { customer_payment: "Paiement client", supplier_payment: "Paiement fournisseur", expense: "Dépense", income: "Recette", asset_purchase: "Achat d'immobilisation", transfer_in: "Transfert (entrée)", transfer_out: "Transfert (sortie)", refund: "Remboursement", training_payment: "Paiement accompagnement", reversal: "Annulation", marketer_commission: "Commission marketeur", tax_payment: "Paiement d'impôt" };
 
-export default function FinancePage() {
+export default function FinancePage() { return <Suspense fallback={<Spinner />}><Finance /></Suspense>; }
+
+function Finance() {
   const can = useCan(); const toast = useToast();
-  const [tab, setTab] = useState("accounts"); const [range, setRange] = useState({ from: "", to: "" }); const [acc, setAcc] = useState(""); const [cat, setCat] = useState("");
+  const [tab, setTab] = useState(useSearchParams().get("tab") ?? "accounts"); const [range, setRange] = useState({ from: "", to: "" }); const [acc, setAcc] = useState(""); const [cat, setCat] = useState("");
   const [expenseAccount, setExpenseAccount] = useState(""); const [expenseStatus, setExpenseStatus] = useState(""); const [expenseCreator, setExpenseCreator] = useState("");
   const accounts = useApi<R[]>("/finance/accounts");
   const team = useApi<R[]>("/team");
@@ -31,22 +34,24 @@ export default function FinancePage() {
         {manage && <Button variant="secondary" onClick={() => setModal("transfer")}><ArrowLeftRight className="h-4 w-4" />Transfert interne</Button>}
         {can("finance.close") && <Button variant="secondary" onClick={() => setModal("closure")}><Lock className="h-4 w-4" />Clôture</Button>}</>} />
       <div className="mb-4 grid grid-cols-3 gap-3"><Kpi label="Caisses (USD)" value={fmtMoney(sum("cash"))} /><Kpi label="Banques (USD)" value={fmtMoney(sum("bank"))} /><Kpi label="Mobile Money (USD)" value={fmtMoney(sum("mobile_money"))} /></div>
-      <Tabs value={tab} onChange={setTab} tabs={[{ id: "accounts", label: "Comptes" }, { id: "tx", label: "Transactions" }, { id: "expenses", label: "Dépenses" }, { id: "expense-categories", label: "Catégories" }, { id: "debts", label: "Créances et dettes" }, { id: "closures", label: "Clôtures" }]} />
+      <Tabs value={tab} onChange={setTab} tabs={[{ id: "accounts", label: "Comptes" }, { id: "tx", label: "Transactions" }, { id: "expenses", label: "Dépenses" }, { id: "expense-categories", label: "Catégories" }, { id: "debts", label: "Créances et dettes" }, { id: "budget", label: "Budget" }, { id: "forecast", label: "Prévisions" }, { id: "closures", label: "Clôtures" }]} />
       {tab === "accounts" && <>{manage && <div className="mb-3"><Button variant="secondary" onClick={() => setModal("account")}><Plus className="h-4 w-4" />Nouveau compte</Button></div>}
         <DataTable<R> loading={accounts.loading} rows={accounts.data} columns={[{ key: "name", label: "Compte", render: (a) => <span className="font-medium text-navy-900">{a.name}</span> }, { key: "type", label: "Type", render: (a) => ACCOUNT_TYPES[a.type] }, { key: "currency", label: "Devise" },
           { key: "openingBalance", label: "Solde d'ouverture", align: "right", render: (a) => fmtMoney(a.openingBalance, a.currency), hideOnMobile: true }, { key: "balance", label: "Solde actuel", align: "right", render: (a) => <b>{fmtMoney(a.balance, a.currency)}</b> },
           { key: "balanceUsd", label: "Équivalent USD", align: "right", render: (a) => fmtMoney(a.balanceUsd), hideOnMobile: true }]} /></>}
       {tab === "tx" && <DataTable<R> loading={tx.loading} rows={tx.data} searchKeys={["reference", "description"]} toolbar={<><Select value={acc} onChange={setAcc} placeholder="Tous les comptes" options={ao} /><DateRange from={range.from} to={range.to} onChange={(from, to) => setRange({ from, to })} /></>} columns={[
-        { key: "tx_date", label: "Date", render: (r) => fmtDate(r.tx_date) }, { key: "reference", label: "Référence" }, { key: "account_name", label: "Compte", hideOnMobile: true }, { key: "kind", label: "Nature", render: (r) => KIND[r.kind] ?? r.kind },
+        { key: "tx_date", label: "Date", render: (r) => fmtDate(r.tx_date) }, { key: "reference", label: "Référence" }, { key: "account_name", label: "Compte", hideOnMobile: true }, { key: "kind", label: "Nature", render: (r) => FIN_KIND_LABELS[r.kind] ?? r.kind },
         { key: "description", label: "Description", hideOnMobile: true }, { key: "amount", label: "Montant", align: "right", render: (r) => <span className={Number(r.amount) < 0 ? "text-red-600" : "text-emerald-600"}>{fmtMoney(r.amount, r.currency)}</span> }]} />}
       {tab === "expenses" && <DataTable<R> loading={expenses.loading} rows={expenses.data} searchKeys={["reference", "description"]} toolbar={<><Select value={cat} onChange={setCat} placeholder="Toutes les catégories" options={Object.entries(EXPENSE_CATEGORIES).map(([value, label]) => ({ value, label }))} /><Select value={expenseAccount} onChange={setExpenseAccount} placeholder="Tous les comptes" options={ao} /><Select value={expenseStatus} onChange={setExpenseStatus} placeholder="Tous les statuts" options={[{ value: "validated", label: "Validées" }, { value: "cancelled", label: "Annulées" }]} /><Select value={expenseCreator} onChange={setExpenseCreator} placeholder="Tous les créateurs" options={(team.data ?? []).map((u) => ({ value: u.id, label: u.name }))} /><DateRange from={range.from} to={range.to} onChange={(from, to) => setRange({ from, to })} /></>} columns={[
         { key: "expense_date", label: "Date", render: (r) => fmtDate(r.expense_date) }, { key: "reference", label: "Référence" }, { key: "category", label: "Catégorie", render: (r) => EXPENSE_CATEGORIES[r.category] }, { key: "description", label: "Description", hideOnMobile: true },
         { key: "production_related", label: "Imputée prod.", render: (r) => (r.production_related ? <Badge tone="blue">Oui</Badge> : "—"), hideOnMobile: true }, { key: "amount", label: "Montant", align: "right", render: (r) => fmtMoney(r.amount, r.currency) },
-        { key: "status", label: "Statut", render: (r) => <StatusBadge status={r.status} /> }, { key: "a", label: "", render: (r) => manage && r.status === "validated" && <Button size="sm" variant="ghost" onClick={() => setCancel(r)} aria-label="Annuler"><Ban className="h-4 w-4" /></Button> }]} />}
+        { key: "status", label: "Statut", render: (r) => <StatusBadge status={r.status} /> }, { key: "a", label: "", render: (r) => can("finance.cancel") && r.status === "validated" && <Button size="sm" variant="ghost" onClick={() => setCancel(r)} aria-label="Annuler"><Ban className="h-4 w-4" /></Button> }]} />}
       {tab === "expense-categories" && <DataTable<{ id: string; category: string; label: string }> rows={Object.entries(EXPENSE_CATEGORIES).map(([category, label]) => ({ id: category, category, label }))} searchKeys={["category", "label"]} columns={[{ key: "category", label: "Code" }, { key: "label", label: "Catégorie" }]} />}
       {tab === "debts" && <div className="grid gap-4 lg:grid-cols-2">
         <div><h3 className="mb-2 text-sm font-semibold text-navy-900">Créances clients</h3><DataTable<R> loading={recv.loading} rows={recv.data} columns={[{ key: "name", label: "Client" }, { key: "phone", label: "Téléphone", render: (r) => r.phone ?? "—" }, { key: "invoices", label: "Factures", align: "right" }, { key: "oldest", label: "Plus ancienne", render: (r) => fmtDate(String(r.oldest).slice(0, 10)) }, { key: "balance", label: "Solde dû", align: "right", render: (r) => <b className="text-red-600">{fmtMoney(r.balance, r.currency)}</b> }]} /></div>
         <div><h3 className="mb-2 text-sm font-semibold text-navy-900">Dettes fournisseurs</h3><DataTable<R> loading={pay.loading} rows={pay.data} columns={[{ key: "supplier_name", label: "Fournisseur" }, { key: "number", label: "Facture" }, { key: "due_date", label: "Échéance", render: (r) => <span className={r.due_date && new Date(r.due_date) < new Date() ? "font-semibold text-red-600" : ""}>{fmtDate(String(r.due_date).slice(0, 10))}</span> }, { key: "balance", label: "Reste à payer", align: "right", render: (r) => <b className="text-amber-600">{fmtMoney(r.balance, r.currency)}</b> }]} /></div></div>}
+      {tab === "budget" && <BudgetTab />}
+      {tab === "forecast" && <ForecastTab />}
       {tab === "closures" && <DataTable<R> loading={closures.loading} rows={closures.data} columns={[{ key: "closure_date", label: "Date", render: (r) => fmtDate(r.closure_date) }, { key: "account_name", label: "Compte" }, ...([["opening", "Ouverture"], ["inflows", "Encaissements"], ["outflows", "Décaissements"], ["transfersIn", "Transferts reçus"], ["transfersOut", "Transferts envoyés"]] as const).map(([key, label]) => ({ key, label, align: "right" as const, hideOnMobile: true, render: (r: R) => fmtMoney(r[key], r.currency) })), { key: "expected_balance", label: "Théorique", align: "right", render: (r) => fmtMoney(r.expected_balance, r.currency) }, { key: "counted_balance", label: "Compté", align: "right", render: (r) => fmtMoney(r.counted_balance, r.currency) },
         { key: "difference", label: "Écart", align: "right", render: (r) => <span className={Number(r.difference) !== 0 ? "font-semibold text-red-600" : ""}>{fmtMoney(r.difference, r.currency)}</span> }, { key: "notes", label: "Observations" }]} />}
 

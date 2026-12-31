@@ -3,7 +3,7 @@ import { z } from "zod";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { withTenant, type Tx } from "@/server/db/tx";
 import { customers, locations, pointsOfSale, products, productUnits, suppliers } from "@/db/schema";
-import { audit, badRequest, conflict, nextNumber, notFound, num, type Ctx } from "@/server/lib/core";
+import { audit, badRequest, conflict, nextNumber, notFound, num, patchOf, type Ctx } from "@/server/lib/core";
 
 const optStr = z.string().trim().nullish().transform((v) => (v ? v : null));
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -18,6 +18,7 @@ const productBase = z.object({
   shelfLifeDays: z.number().int().positive().nullish(), shelfLifeValidatedBy: optStr, shelfLifeValidatedAt: dateStr.nullish(),
   returnableSince: dateStr.nullish(),
   rotation: z.enum(["FEFO", "FIFO"]).default("FEFO"), targetMarginPct: z.number().min(0).lt(100).nullish(),
+  taxExempt: z.boolean().default(false), depositAmount: z.number().min(0).default(0),
 });
 const MAX_BELOW_MIN = "Le stock maximum doit être supérieur au seuil minimum (0 = pas de maximum).";
 export const productSchema = productBase.superRefine((v, c) => {
@@ -26,7 +27,7 @@ export const productSchema = productBase.superRefine((v, c) => {
   if (v.shelfLifeDays && !v.shelfLifeValidatedBy) c.addIssue({ code: "custom", path: ["shelfLifeValidatedBy"], message: "Une durée de conservation exige le nom du responsable qualité qui l'a validée." });
   if (v.returnableSince && v.kind !== "packaging") c.addIssue({ code: "custom", path: ["returnableSince"], message: "Seul un emballage peut être consigné." });
 });
-export const productPatchSchema = productBase.partial().extend({ active: z.boolean().optional() });
+export const productPatchSchema = patchOf(productBase).extend({ active: z.boolean().optional() });
 
 export async function listProducts(ctx: Ctx, q: { kind?: string; search?: string; all?: boolean }) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
@@ -39,7 +40,7 @@ export async function listProducts(ctx: Ctx, q: { kind?: string; search?: string
       order by p.name`);
     const items = (r.rows as Record<string, unknown>[]).map((x) => ({
       id: x.id, name: x.name, sku: x.sku, category: x.category, kind: x.kind, photoUrl: x.photo_url, description: x.description, unit: x.unit, packaging: x.packaging,
-      purchasePrice: num(x.purchase_price as string), costPrice: num(x.cost_price as string), salePrice: num(x.sale_price as string), minStock: num(x.min_stock as string), maxStock: num(x.max_stock as string), units: x.units,
+      purchasePrice: num(x.purchase_price as string), costPrice: num(x.cost_price as string), salePrice: num(x.sale_price as string), minStock: num(x.min_stock as string), maxStock: num(x.max_stock as string), taxExempt: x.tax_exempt, depositAmount: num(x.deposit_amount as string), units: x.units,
       storageConditions: x.storage_conditions, shelfLifeDays: x.shelf_life_days, shelfLifeValidatedBy: x.shelf_life_validated_by, shelfLifeValidatedAt: x.shelf_life_validated_at,
       returnableSince: x.returnable_since, rotation: x.rotation, targetMarginPct: x.target_margin_pct == null ? null : num(x.target_margin_pct as string), active: x.active, stockQty: num(x.stock_qty as string),
     }));
@@ -50,7 +51,7 @@ export async function listProducts(ctx: Ctx, q: { kind?: string; search?: string
 }
 const prodVals = (i: Partial<z.infer<typeof productSchema>>) => {
   const o: Record<string, unknown> = { ...i };
-  for (const k of ["purchasePrice", "costPrice", "salePrice", "minStock", "maxStock", "targetMarginPct"]) if (k in o && o[k] != null) o[k] = String(o[k]);
+  for (const k of ["purchasePrice", "costPrice", "salePrice", "minStock", "maxStock", "targetMarginPct", "depositAmount"]) if (k in o && o[k] != null) o[k] = String(o[k]);
   return o;
 };
 export async function createProduct(ctx: Ctx, i: z.infer<typeof productSchema>) {
@@ -104,7 +105,7 @@ const typeLabelRule = (v: { type?: string; typeLabel?: string | null }, c: z.Ref
   if (v.type === "other" && !v.typeLabel) c.addIssue({ code: "custom", path: ["typeLabel"], message: "Précisez le type de client." });
 };
 export const customerSchema = customerBase.extend({ allowDuplicate: z.boolean().default(false) }).superRefine(typeLabelRule);
-export const customerPatchSchema = customerBase.partial().extend({ active: z.boolean().optional() }).superRefine(typeLabelRule);
+export const customerPatchSchema = patchOf(customerBase).extend({ active: z.boolean().optional() }).superRefine(typeLabelRule);
 
 /** Numéro comparable : chiffres seuls, sans indicatif 243 ni zéro initial. */
 const phoneKey = (v: string | null | undefined) => (v ?? "").replace(/\D/g, "").replace(/^(00)?243/, "").replace(/^0+/, "");
@@ -175,7 +176,7 @@ export const supplierSchema = z.object({
   code: optStr, name: z.string().trim().min(2), contact: optStr, phone: optStr, email: optStr, address: optStr,
   paymentTermsDays: z.number().int().min(0).default(0), notes: optStr,
 });
-export const supplierPatchSchema = supplierSchema.partial().extend({ active: z.boolean().optional() });
+export const supplierPatchSchema = patchOf(supplierSchema).extend({ active: z.boolean().optional() });
 export async function listSuppliers(ctx: Ctx, q: { search?: string; all?: boolean }) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const r = await tx.execute(sql`
@@ -221,7 +222,7 @@ export async function supplierDetail(ctx: Ctx, id: string) {
 export const posSchema = z.object({
   name: z.string().trim().min(2), address: optStr, managerName: optStr, phone: optStr, restockFrequencyDays: z.number().int().positive().nullish(),
 });
-export const posPatchSchema = posSchema.partial().extend({ active: z.boolean().optional() });
+export const posPatchSchema = patchOf(posSchema).extend({ active: z.boolean().optional() });
 export async function createPos(ctx: Ctx, i: z.infer<typeof posSchema>) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const [p] = await tx.insert(pointsOfSale).values({ tenantId: ctx.tenantId, ...i, restockFrequencyDays: i.restockFrequencyDays ?? null }).returning();

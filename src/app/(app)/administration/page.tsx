@@ -1,8 +1,10 @@
 "use client";
-import { useState } from "react";
+import { Suspense, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { Copy, Link2, Pencil, Share2 } from "lucide-react";
 import { api, useApi, useCan, useToast, useUser } from "@/lib/client";
 import { Badge, Button, Card, DataTable, ErrorBox, Field, FormModal, PageHeader, Spinner, Tabs, inputCls } from "@/components/ui";
+import { NotificationRules } from "@/components/notification-rules";
 import { ConfigDiagnostic, GuidedSettings } from "@/components/GuidedSettings";
 import { fmtDateTime } from "@/lib/format";
 import { ROLES } from "@/lib/permissions";
@@ -31,10 +33,13 @@ function RolesTab() {
   );
 }
 
-export default function AdminPage() {
+export default function AdminPage() { return <Suspense fallback={<Spinner />}><Admin /></Suspense>; }
+
+function Admin() {
+  const params = useSearchParams();
   const can = useCan(); const toast = useToast(); const me = useUser();
-  const tabs = [...(can("users.manage") ? [{ id: "users", label: "Utilisateurs" }] : []), ...(can("roles.manage") ? [{ id: "roles", label: "Rôles et permissions" }] : []), ...(can("settings.manage") ? [{ id: "settings", label: "Paramètres guidés" }, { id: "diagnostic", label: "Diagnostic" }] : []), ...(can("audit.view") ? [{ id: "audit", label: "Journal d'audit" }] : [])];
-  const [tab, setTab] = useState(tabs[0]?.id ?? "users");
+  const tabs = [...(can("users.manage") ? [{ id: "users", label: "Utilisateurs" }] : []), ...(can("roles.manage") ? [{ id: "roles", label: "Rôles et permissions" }] : []), ...(can("settings.manage") ? [{ id: "settings", label: "Paramètres guidés" }, { id: "alerts", label: "Notifications" }, { id: "diagnostic", label: "Diagnostic" }] : []), ...(can("audit.view") ? [{ id: "audit", label: "Journal d'audit" }] : [])];
+  const [tab, setTab] = useState(() => tabs.find((t) => t.id === params.get("tab"))?.id ?? tabs[0]?.id ?? "users");
   const users = useApi<R[]>(tab === "users" ? "/admin/users" : null); const audit = useApi<R[]>(tab === "audit" ? "/admin/audit" : null);
   const [modal, setModal] = useState<R | null>(null); const [pw, setPw] = useState<R | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false); const [invite, setInvite] = useState<{ link: string; email: string; role: string; expiresAt: string } | null>(null); const [copied, setCopied] = useState(false);
@@ -48,7 +53,8 @@ export default function AdminPage() {
         { key: "a", label: "", align: "right", render: (u) => <div className="flex justify-end gap-1"><Button size="sm" variant="ghost" onClick={() => setModal(u)} aria-label="Modifier"><Pencil className="h-4 w-4" /></Button><Button size="sm" variant="ghost" onClick={() => setPw(u)}>Mot de passe</Button>
           {u.id !== me.id && <Button size="sm" variant="ghost" onClick={async () => { try { await api(`/admin/users/${u.id}`, { method: "PATCH", body: { active: !u.active } }); toast("Statut modifié"); users.reload(); } catch (e) { toast((e as Error).message, "error"); } }}>{u.active ? "Désactiver" : "Réactiver"}</Button>}</div> }]} />}
       {tab === "roles" && <RolesTab />}
-      {tab === "settings" && <GuidedSettings />}
+      {tab === "settings" && <GuidedSettings question={params.get("aide") ?? ""} />}
+      {tab === "alerts" && <NotificationRules />}
       {tab === "diagnostic" && <ConfigDiagnostic onOpenSettings={() => setTab("settings")} />}
       {tab === "audit" && <DataTable<R> loading={audit.loading} rows={audit.data} searchKeys={["userName", "action", "entity"]} columns={[{ key: "createdAt", label: "Date", render: (a) => fmtDateTime(a.createdAt) }, { key: "userName", label: "Utilisateur" }, { key: "action", label: "Action" }, { key: "entity", label: "Objet" }, { key: "details", label: "Détails", hideOnMobile: true, render: (a) => <span className="text-xs text-slate-500">{a.details ? JSON.stringify(a.details).slice(0, 90) : ""}</span> }]} />}
       <FormModal open={!!modal} onClose={() => setModal(null)} title="Modifier l'utilisateur" initial={modal ?? {}}

@@ -22,12 +22,14 @@ const fields: FieldDef[] = [
   { name: "minStock", label: "Seuil minimum de stock", type: "number" },
   { name: "maxStock", label: "Stock maximum", type: "number", help: "0 = pas de maximum" },
   { name: "returnableSince", label: "Emballage consigné suivi depuis le", type: "date", help: "Emballages seulement : les ventes à partir de cette date comptent les bouteilles à récupérer." },
+  { name: "depositAmount", label: "Consigne par emballage (USD)", type: "number", min: 0, help: "Emballages consignés seulement. 0 = aucune consigne demandée au client." },
   { name: "rotation", label: "Stratégie de sortie", type: "select", options: [{ value: "FEFO", label: "FEFO (péremption la plus proche)" }, { value: "FIFO", label: "FIFO (premier entré, premier sorti)" }] },
   { name: "targetMarginPct", label: "Taux de marge cible (%)", type: "number" },
   { name: "storageConditions", label: "Conditions de conservation", type: "textarea" },
   { name: "shelfLifeDays", label: "Durée de conservation validée (jours)", type: "number", help: "Ne renseigner que si elle a été validée par un responsable qualité compétent. Jamais estimée automatiquement." },
   { name: "shelfLifeValidatedBy", label: "Validée par (responsable qualité)" },
   { name: "shelfLifeValidatedAt", label: "Date de validation", type: "date" },
+  { name: "taxExempt", label: "Produit exonéré des taxes sur facture", type: "checkbox", span: 2 },
   { name: "photoUrl", label: "Photo (URL)", span: 2 },
   { name: "description", label: "Description", type: "textarea" },
 ];
@@ -64,7 +66,7 @@ export default function ProductsPage() {
               <Button size="sm" variant="ghost" onClick={() => setToggle(p)} aria-label={p.active ? "Désactiver" : "Réactiver"}><Power className="h-4 w-4" /></Button>
             </div>) },
         ]} />
-      <FormModal open={!!edit} onClose={() => setEdit(null)} wide title={edit === "new" ? "Nouveau produit" : "Modifier le produit"} fields={fields}
+      <FormModal clearable={edit !== "new"} open={!!edit} onClose={() => setEdit(null)} wide title={edit === "new" ? "Nouveau produit" : "Modifier le produit"} fields={fields}
         initial={edit && edit !== "new" ? edit : { kind: "finished", unit: "unité", rotation: "FEFO" }}
         onSubmit={async (v) => {
           if (edit === "new") await api("/products", { body: v }); else await api(`/products/${(edit as P).id}`, { method: "PATCH", body: { ...v, shelfLifeValidatedAt: v.shelfLifeValidatedAt } });

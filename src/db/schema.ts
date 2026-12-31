@@ -7,6 +7,7 @@
  *  - quantités : numeric(18,3) ; montants : numeric(18,2) ; coûts unitaires : numeric(18,4)
  *  - les valeurs de stock et coûts sont exprimés en devise de base (USD)
  */
+import type { TaxLine } from "@/lib/taxes";
 import { sql } from "drizzle-orm";
 import {
   pgTable, uuid, text, boolean, integer, numeric, timestamp, date, jsonb,
@@ -23,6 +24,7 @@ const price8 = (n: string) => numeric(n, { precision: 20, scale: 8 }).notNull().
 const fx = () => numeric("fx_rate", { precision: 18, scale: 4 }).notNull().default("1");
 
 // ───────────────────────── Plateforme ─────────────────────────
+type ForecastScenario = { salesPct: number; costsPct: number; collectionPct: number };
 export const tenants = pgTable("tenants", {
   id: pk(),
   name: text("name").notNull(),
@@ -54,6 +56,14 @@ export const tenants = pgTable("tenants", {
     marginBasis: "on_cost" | "on_price";
     monthlyBudgetsEnabled: boolean;
     saleDiscountMaxPct?: number;
+    /** `taxes` ne s'applique aux ventes que si `enabled` est vrai (Fiscalité). */
+    invoiceTaxes?: { enabled: boolean; validatedBy?: string; reference?: string };
+    /** Hypothèses de trésorerie prévisionnelle (Finances → Prévisions). */
+    forecast?: { prudent: ForecastScenario; ambitious: ForecastScenario; minCash: number; cashSharePct: number | null; delayMonths: number };
+    /** Écriture manuelle : comptabilisée tout de suite, ou après validation par une autre personne. */
+    entryApproval?: "none" | "required";
+    /** Jours avant l'alerte « facture impayée » (30 par défaut, 0 = jamais). */ receivableAlertDays?: number;
+    documents?: { logo?: string; footer?: string; terms?: string; prefixes?: Record<string, string> };
   }>().notNull().default({
     costMethod: "lot_actual",
     approvalThresholds: { purchase: 0, adjustment: 0, loss: 0 },
@@ -208,6 +218,7 @@ export const marketers = pgTable("marketers", {
   commissionValue: numeric("commission_value", { precision: 18, scale: 4 }).notNull().default("0"),
   basePrice: numeric("base_price", { precision: 18, scale: 4 }).notNull().default("0"),
   stockLimit: money("stock_limit"),
+  monthlyTarget: money("monthly_target"),
   active: boolean("active").notNull().default(true),
   createdAt: created(),
 }, (t) => [uniqueIndex("marketers_user").on(t.tenantId, t.workspaceId, t.userId)]);
@@ -262,6 +273,8 @@ export const products = pgTable("products", {
   salePrice: cost4("sale_price"),
   minStock: qty("min_stock"),
   maxStock: qty("max_stock"), // 0 = pas de maximum
+  taxExempt: boolean("tax_exempt").notNull().default(false),
+  depositAmount: money("deposit_amount"), // consigne par emballage, USD
   storageConditions: text("storage_conditions"),
   shelfLifeDays: integer("shelf_life_days"), // uniquement si validée par un responsable qualité
   shelfLifeValidatedBy: text("shelf_life_validated_by"),
@@ -512,7 +525,9 @@ export const fixedAssets = pgTable("fixed_assets", {
   months: integer("months").notNull(),
   accountId: uuid("account_id").references(() => accounts.id), // vide = bien déjà possédé
   receiptRef: text("receipt_ref"),
-  status: text("status").notNull().default("active"), // active | cancelled
+  status: text("status").notNull().default("active"), // active | cancelled | disposed
+  disposedOn: date("disposed_on", { mode: "string" }), disposalKind: text("disposal_kind"), disposalUsd: numeric("disposal_usd", { precision: 18, scale: 2 }), disposalReason: text("disposal_reason"),
+  category: text("category"), supplierId: uuid("supplier_id").references(() => suppliers.id),
   cancelReason: text("cancel_reason"),
   createdBy: uuid("created_by"),
   createdAt: created(),
@@ -627,6 +642,9 @@ export const sales = pgTable("sales", {
   total: money("total"),
   paid: money("paid"),
   returnedTotal: money("returned_total"),
+  taxTotal: money("tax_total"), returnedTax: money("returned_tax"),
+  taxLines: jsonb("tax_lines").$type<TaxLine[]>().notNull().default([]),
+  netRevenue: numeric("net_revenue", { precision: 18, scale: 2 }).generatedAlwaysAs(sql`total - returned_total - tax_total + returned_tax`), // chiffre d'affaires hors taxes
   balance: money("balance"),
   costTotal: money("cost_total"), // USD
   paymentMethod: text("payment_method"),
@@ -651,6 +669,8 @@ export const saleItems = pgTable("sale_items", {
   enteredQty: numeric("entered_qty", { precision: 18, scale: 3 }),
   discount: money("discount"),
   lineTotal: money("line_total"),
+  taxAmount: money("tax_amount"), taxAdded: money("tax_added"), // taxe de la ligne ; part ajoutée au prix
+  commissionType: text("commission_type"), commissionValue: numeric("commission_value", { precision: 18, scale: 4 }), // règle propre au produit, figée
   unitCost: cost4("unit_cost"), // USD, coût moyen des lots alloués
   returnedQty: qty("returned_qty"),
 });
@@ -892,6 +912,7 @@ export const beneficiaries = pgTable("beneficiaries", {
   programId: uuid("program_id").references(() => programs.id),
   objectives: text("objectives"),
   recommendations: text("recommendations"),
+  diagnostic: text("diagnostic"),
   status: text("status").notNull().default("active"), // active | completed | suspended
   startDate: date("start_date", { mode: "string" }),
   agreedFee: money("agreed_fee"),
@@ -924,8 +945,9 @@ export const beneficiaryNotes = pgTable("beneficiary_notes", {
   id: pk(), tenantId: tid(),
   workspaceId: uuid("workspace_id"),
   beneficiaryId: uuid("beneficiary_id").notNull().references(() => beneficiaries.id),
-  type: text("type").notNull(), // result | recommendation | note
+  type: text("type").notNull(), // result | recommendation | note | action
   content: text("content").notNull(),
+  dueDate: date("due_date", { mode: "string" }), doneAt: timestamp("done_at", { withTimezone: true }), // actions à réaliser
   authorName: text("author_name"),
   createdAt: created(),
 });
@@ -1083,3 +1105,102 @@ export const equipmentLogs = pgTable("equipment_logs", {
   performedBy: text("performed_by"),
   createdAt: created(),
 });
+
+// ───────────────────────── Budget, certificats, exercices, brouillons, alertes, consignes ─────────────────────────
+export const budgetLines = pgTable("budget_lines", {
+  id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  month: text("month").notNull(), // AAAA-MM
+  line: text("line").notNull(),
+  amountUsd: numeric("amount_usd", { precision: 18, scale: 2 }).notNull(),
+  note: text("note"),
+  updatedBy: uuid("updated_by"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [uniqueIndex("budget_lines_unique").on(t.tenantId, t.workspaceId, t.month, t.line)]);
+export const certificates = pgTable("certificates", {
+  id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  number: text("number").notNull(),
+  beneficiaryId: uuid("beneficiary_id").notNull().references(() => beneficiaries.id),
+  programId: uuid("program_id").references(() => programs.id),
+  holderName: text("holder_name").notNull(),
+  title: text("title").notNull(),
+  mention: text("mention"),
+  sessionsAttended: integer("sessions_attended").notNull(),
+  sessionsTotal: integer("sessions_total").notNull(),
+  averageScore: numeric("average_score", { precision: 6, scale: 2 }),
+  durationHours: integer("duration_hours").notNull().default(0),
+  issuedAt: date("issued_at", { mode: "string" }).notNull(),
+  signedBy: text("signed_by").notNull(),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  revokeReason: text("revoke_reason"),
+  createdBy: uuid("created_by"),
+  createdAt: created(),
+}, (t) => [uniqueIndex("certificates_number").on(t.tenantId, t.workspaceId, t.number)]);
+export const fiscalYears = pgTable("fiscal_years", {
+  id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  year: integer("year").notNull(),
+  resultUsd: numeric("result_usd", { precision: 18, scale: 2 }).notNull(),
+  closureId: uuid("closure_id").references(() => accountingClosures.id),
+  closedByName: text("closed_by_name"),
+  carriedAt: date("carried_at", { mode: "string" }),
+  carriedByName: text("carried_by_name"),
+  reopenedAt: timestamp("reopened_at", { withTimezone: true }),
+  createdAt: created(),
+}, (t) => [uniqueIndex("fiscal_years_open").on(t.tenantId, t.workspaceId, t.year).where(sql`reopened_at is null`)]);
+export const entryDrafts = pgTable("entry_drafts", {
+  id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  journalCode: text("journal_code").notNull(),
+  entryDate: date("entry_date", { mode: "string" }).notNull(),
+  label: text("label").notNull(),
+  receiptRef: text("receipt_ref"),
+  lines: jsonb("lines").$type<{ account: string; debit: number; credit: number; label?: string }[]>().notNull(),
+  status: text("status").notNull().default("pending"), // pending | validated | rejected
+  createdBy: uuid("created_by"),
+  createdByName: text("created_by_name"),
+  decidedByName: text("decided_by_name"),
+  decidedAt: timestamp("decided_at", { withTimezone: true }),
+  decisionReason: text("decision_reason"),
+  entryId: uuid("entry_id").references(() => journalEntries.id),
+  createdAt: created(),
+});
+export const notificationRules = pgTable("notification_rules", {
+  id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  type: text("type").notNull(),
+  enabled: boolean("enabled").notNull().default(true),
+  userIds: jsonb("user_ids").$type<string[]>().notNull().default([]), // vide = toutes les personnes ayant le droit
+}, (t) => [uniqueIndex("notification_rules_type").on(t.tenantId, t.workspaceId, t.type)]);
+export const notificationReads = pgTable("notification_reads", {
+  tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  notificationId: uuid("notification_id").notNull().references(() => notifications.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  readAt: timestamp("read_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [primaryKey({ columns: [t.notificationId, t.userId] })]);
+export const packagingDeposits = pgTable("packaging_deposits", {
+  id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  reference: text("reference").notNull(),
+  customerId: uuid("customer_id").notNull().references(() => customers.id),
+  productId: uuid("product_id").notNull().references(() => products.id),
+  direction: text("direction").notNull(), // received | refunded
+  qty: numeric("qty", { precision: 18, scale: 3 }).notNull(),
+  amountUsd: numeric("amount_usd", { precision: 18, scale: 2 }).notNull(),
+  accountId: uuid("account_id").notNull().references(() => accounts.id),
+  depositDate: date("deposit_date", { mode: "string" }).notNull(),
+  cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+  cancelReason: text("cancel_reason"),
+  createdBy: uuid("created_by"),
+  createdAt: created(),
+}, (t) => [uniqueIndex("packaging_deposits_reference").on(t.tenantId, t.workspaceId, t.reference)]);
+export const marketerProductRates = pgTable("marketer_product_rates", {
+  id: pk(), tenantId: tid(),
+  workspaceId: uuid("workspace_id"),
+  marketerId: uuid("marketer_id").notNull().references(() => marketers.id, { onDelete: "cascade" }),
+  productId: uuid("product_id").notNull().references(() => products.id, { onDelete: "cascade" }),
+  commissionType: text("commission_type").notNull(), // percentage | fixed_unit
+  commissionValue: numeric("commission_value", { precision: 18, scale: 4 }).notNull(),
+}, (t) => [uniqueIndex("marketer_product_rates_unique").on(t.marketerId, t.productId)]);

@@ -3,7 +3,7 @@ import { GUIDES, SETTINGS, searchHelp } from "@/lib/settings-catalog";
 import { settingsSchema } from "@/lib/settings-schema";
 
 const base = { name: "N", legalName: null, address: null, phone: null, email: null, taxInfo: { rccm: "R1", idnat: "I1" }, fxRate: "2800", profitTarget: "0", expiryAlertDays: 30, operationalConfig: {} };
-const sample = (s: (typeof SETTINGS)[number]) => s.type === "number" ? Math.max(s.min ?? 0, 12) : s.type === "select" ? s.options![0].value : s.type === "multi" ? [s.options![0].value] : "Valeur";
+const sample = (s: (typeof SETTINGS)[number]) => s.sample ?? (s.type === "number" ? Math.max(s.min ?? 0, 12) : s.type === "select" ? s.options![0].value : s.type === "multi" ? [s.options![0].value] : "Valeur");
 
 describe("Catalogue des paramètres guidés", () => {
   it("présente les dix étapes pour chaque paramètre", () => {

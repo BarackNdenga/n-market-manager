@@ -47,7 +47,7 @@ export async function packagingOverview(ctx: Ctx) {
   return withTenant(ctx.tenantId, ctx.workspaceId, async (tx) => {
     const held = await holders(tx, ctx.tenantId);
     const rows = (await tx.execute(sql`
-      select p.id, p.name, p.unit, p.returnable_since,
+      select p.id, p.name, p.unit, p.returnable_since, p.deposit_amount,
         coalesce(m.purchased, 0) as purchased, coalesce(m.available, 0) as available, coalesce(m.consumed, 0) as consumed, coalesce(m.lost, 0) as lost,
         coalesce((select sum((item->>'qty')::numeric * o.planned_qty / nullif((o.recipe_snapshot->>'outputQty')::numeric, 0))
           from productions o cross join lateral jsonb_array_elements(o.recipe_snapshot->'items') item
@@ -60,7 +60,7 @@ export async function packagingOverview(ctx: Ctx) {
     const items = rows.map((p) => {
       const mine = held.filter((h) => h.productId === p.id); const sum = (k: "delivered" | "returned" | "broken" | "remaining") => round3(mine.reduce((s, h) => s + h[k], 0));
       return {
-        id: p.id, name: p.name, unit: p.unit, returnableSince: p.returnable_since as string | null, purchased: num(p.purchased), available: num(p.available), assigned: round3(num(p.assigned)), consumed: num(p.consumed),
+        id: p.id, name: p.name, unit: p.unit, returnableSince: p.returnable_since as string | null, depositAmount: num(p.deposit_amount), purchased: num(p.purchased), available: num(p.available), assigned: round3(num(p.assigned)), consumed: num(p.consumed),
         delivered: sum("delivered"), returned: sum("returned"), broken: round3(sum("broken") + num(p.lost)), atCustomers: sum("remaining"),
       };
     });

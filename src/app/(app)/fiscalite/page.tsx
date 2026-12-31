@@ -2,6 +2,7 @@
 import { useState, type FormEvent } from "react";
 import { AlertTriangle, BookOpenCheck, CalendarClock, FileCheck2, Plus, ShieldCheck } from "lucide-react";
 import { Badge, Button, Card, ErrorBox, Field, Kpi, PageHeader, Spinner, inputCls } from "@/components/ui";
+import { InvoiceTaxesCard, type InvoiceTaxes } from "@/components/invoice-taxes";
 import { api, useApi, useCan, useToast, useUser } from "@/lib/client";
 import { fmtDate, fmtMoney, todayKinshasa } from "@/lib/format";
 
@@ -9,7 +10,7 @@ type TaxType = "IS" | "IRPP" | "VAT" | "IPR" | "OTHER";
 type Rule = { id: string; taxType: TaxType; version: number; legalReference: string; rate: string | null; threshold: string | null; publicationDate: string | null; effectiveFrom: string; effectiveTo: string | null; justification: string; evidenceReference: string | null; createdAt: string };
 type Obligation = { id: string; tax_type: TaxType; period_from: string; period_to: string; due_date: string | null; currency: "CDF" | "USD"; indicative_amount: string; declared_amount: string | null; declaration_reference: string | null; status: string; paid_amount: string };
 type Profile = { id: string; legalName: string; legalForm: string; regimeStatus: string; regimeName: string | null; accountingCurrency: string; commercialCurrencies: string[]; activities: string[]; nifStatus: string; nif: string | null; rccm: string | null; idnat: string | null; taxRegistrationDate: string | null; taxCenter: string | null; vatStatus: string; vatThreshold: string | null; primaryAdminId: string; updatedAt?: string };
-type Overview = { profile: Profile; period: { monthFrom: string; yearFrom: string; to: string }; revenue: { month: Record<"USD" | "CDF", number>; year: Record<"USD" | "CDF", number> }; purchases: Record<"USD" | "CDF", number>; expenses: Record<"USD" | "CDF", number>; taxTotals: Record<"USD" | "CDF", { declared: number; paid: number; balance: number }>; accountingResult: { amount: number; currency: string; note: string }; estimatedTax: null; estimatedTaxNote: string; obligations: Obligation[]; rules: Rule[]; remainingObligations: number; nextDeadlines: Obligation[] };
+type Overview = { invoiceTaxes: InvoiceTaxes; profile: Profile; period: { monthFrom: string; yearFrom: string; to: string }; revenue: { month: Record<"USD" | "CDF", number>; year: Record<"USD" | "CDF", number> }; purchases: Record<"USD" | "CDF", number>; expenses: Record<"USD" | "CDF", number>; taxTotals: Record<"USD" | "CDF", { declared: number; paid: number; balance: number }>; accountingResult: { amount: number; currency: string; note: string }; estimatedTax: null; estimatedTaxNote: string; obligations: Obligation[]; rules: Rule[]; remainingObligations: number; nextDeadlines: Obligation[] };
 
 const TAX_LABEL: Record<TaxType, string> = { IS: "Impôt sur les sociétés (IS)", IRPP: "Impôt sur le revenu des personnes physiques (IRPP)", VAT: "TVA", IPR: "Impôt professionnel sur les rémunérations (IPR)", OTHER: "Autres obligations" };
 const TAX_OPTIONS = Object.entries(TAX_LABEL) as [TaxType, string][];
@@ -82,7 +83,7 @@ export default function FiscalitePage() {
   const p = data.profile;
   return <div className="space-y-4">
     <PageHeader title="Fiscalité" subtitle="Suivi interne configurable — ne remplace pas une validation par un professionnel fiscal en RDC." actions={<Badge tone={canManage ? "green" : "blue"}>{canManage ? "Administrateur principal" : "Consultation"}</Badge>} />
-    <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><div><b>Aucun taux légal n’est préconfiguré et aucun calcul d’impôt n’est présenté comme officiel.</b> La TVA n’est pas ajoutée aux ventes. Les règles et le régime doivent être vérifiés avant utilisation déclarative.</div></div>
+    <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><div><b>Aucun taux légal n’est préconfiguré et aucun calcul d’impôt n’est présenté comme officiel.</b> Une taxe n’est ajoutée aux ventes que si vous l’activez ci-dessous. Les règles et le régime doivent être vérifiés avant utilisation déclarative.</div></div>
     {err && <ErrorBox message={err} />}
 
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -148,6 +149,8 @@ export default function FiscalitePage() {
         </div>
       </Card>
     </div>
+
+    <InvoiceTaxesCard key={JSON.stringify(data.invoiceTaxes)} data={data.invoiceTaxes} canManage={canManage} onSaved={reload} />
 
     <Card title={<span className="flex items-center gap-2"><BookOpenCheck className="h-4 w-4" />Versions documentées des règles fiscales</span>}>
       {canManage && <form onSubmit={submitRule} className="mb-4 grid gap-2 rounded-lg bg-slate-50 p-3 sm:grid-cols-2 xl:grid-cols-4">

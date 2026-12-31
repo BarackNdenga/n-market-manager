@@ -4,7 +4,7 @@ import Link from "next/link";
 import { Warehouse } from "lucide-react";
 import { ArrowLeftRight, ClipboardCheck, MinusCircle, SlidersHorizontal } from "lucide-react";
 import { api, qstr, useApi, useCan, useToast } from "@/lib/client";
-import { Badge, Button, Card, DataTable, FormModal, PageHeader, Select, StatusBadge, Tabs, Modal, ErrorBox, Field, inputCls } from "@/components/ui";
+import { Badge, Button, Card, ConfirmDialog, DataTable, FormModal, PageHeader, Select, StatusBadge, Tabs, Modal, ErrorBox, Field, inputCls } from "@/components/ui";
 import { fmtDate, fmtMoney, fmtNum, KIND_LABELS, MOVEMENT_LABELS } from "@/lib/format";
 
 type R = Record<string, any>;  
@@ -101,9 +101,31 @@ function PackagingTab({ manage, onChange }: { manage: boolean; onChange: () => v
       <Card title="À récupérer, par client"><DataTable<R> rows={data?.holders ?? []} empty="Aucun emballage à récupérer." columns={[{ key: "customerName", label: "Client" }, { key: "productName", label: "Emballage" }, n("remaining", "Reste")]} /></Card>
       <Card title="Derniers retours et pertes"><DataTable<R> rows={data?.movements ?? []} empty="Aucun mouvement." columns={[{ key: "movementDate", label: "Date", render: (r) => fmtDate(r.movementDate) }, { key: "customerName", label: "Client" }, { key: "type", label: "Nature", render: (r) => PACKAGING_TYPES[r.type] }, n("qty", "Quantité"),
         { key: "a", label: "", align: "right", render: (r) => r.reversesId || r.cancelled ? <Badge tone="amber">{r.reversesId ? "Annulation" : "Annulé"}</Badge> : manage && <Button size="sm" variant="ghost" onClick={() => setCancel(r)}>Annuler</Button> }]} /></Card></div>
+    <DepositsCard packages={tracked} customers={customers.data ?? []} />
     <FormModal open={!!type} onClose={() => setType(null)} title={PACKAGING_TYPES[type ?? "returned"]} initial={{ productId: tracked.length === 1 ? tracked[0].id : "" }} fields={[{ name: "productId", label: "Emballage", type: "select", required: true, options: tracked.map((i) => ({ value: i.id, label: i.name })) },
       { name: "customerId", label: "Client", type: "select", options: (customers.data ?? []).map((c) => ({ value: c.id, label: c.name })), help: "Vide = ventes sans client identifié." }, { name: "qty", label: "Quantité", type: "number", required: true, help: type === "returned" ? "Seulement les emballages réutilisables : la casse se saisit à part." : undefined }, { name: "date", label: "Date (défaut : aujourd'hui)", type: "date" }, { name: "notes", label: "Notes", span: 2 }]}
       onSubmit={async (v, idempotencyKey) => { await api("/packaging/movements", { body: { ...v, type, idempotencyKey } }); toast("Mouvement d'emballages enregistré"); reload(); onChange(); }} />
     <FormModal open={!!cancel} onClose={() => setCancel(null)} title={`Annuler ${cancel?.reference ?? ""}`} submitLabel="Annuler ce mouvement" fields={[{ name: "reason", label: "Motif", required: true, span: 2 }]} onSubmit={async (v) => { await api(`/packaging/movements/${cancel!.id}/cancel`, { body: v }); toast("Mouvement annulé"); reload(); onChange(); }} />
   </div>;
+}
+
+/** Argent des consignes : reçu et rendu, sans passer par les ventes. */
+function DepositsCard({ packages, customers }: { packages: R[]; customers: R[] }) {
+  const can = useCan(); const toast = useToast(); const { data, reload } = useApi<{ balances: R[]; operations: R[] }>("/packaging/deposits"); const manage = can("finance.manage");
+  const accounts = useApi<R[]>(manage ? "/finance/accounts" : null); const [modal, setModal] = useState<{ direction: "received" | "refunded"; row?: R } | null>(null); const [cancel, setCancel] = useState<R | null>(null);
+  const priced = packages.filter((p) => Number(p.depositAmount) > 0); if (!priced.length && !data?.operations.length) return null;
+  const refund = modal?.direction === "refunded";
+  return <Card title="Argent des consignes" actions={manage && priced.length > 0 && <Button size="sm" onClick={() => setModal({ direction: "received" })}>Encaisser une consigne</Button>}>
+    <p className="mb-3 text-sm text-slate-600">Une consigne reçue est due au client : elle n&apos;entre pas dans le chiffre d&apos;affaires. {priced.map((p) => `${p.name} : ${fmtMoney(p.depositAmount)}`).join(" · ")}</p>
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <DataTable<R> rows={data?.balances ?? []} empty="Aucune consigne en cours." columns={[{ key: "customerName", label: "Client" }, { key: "productName", label: "Emballage" }, { key: "qty", label: "Quantité", align: "right", render: (r) => fmtNum(r.qty) }, { key: "amountUsd", label: "À rendre", align: "right", render: (r) => fmtMoney(r.amountUsd) },
+        { key: "a", label: "", align: "right", render: (r) => manage && <Button size="sm" variant="secondary" onClick={() => setModal({ direction: "refunded", row: r })}>Rembourser</Button> }]} />
+      <DataTable<R> rows={data?.operations ?? []} empty="Aucune opération." columns={[{ key: "depositDate", label: "Date", render: (r) => fmtDate(r.depositDate) }, { key: "reference", label: "Référence" }, { key: "customerName", label: "Client" }, { key: "amountUsd", label: "Montant", align: "right", render: (r) => `${r.direction === "refunded" ? "−" : ""}${fmtMoney(r.amountUsd)}` },
+        { key: "a", label: "", align: "right", render: (r) => r.cancelledAt ? <Badge tone="amber">Annulée</Badge> : can("finance.cancel") && <Button size="sm" variant="ghost" onClick={() => setCancel(r)}>Annuler</Button> }]} /></div>
+    <FormModal open={!!modal} onClose={() => setModal(null)} title={refund ? `Rembourser ${modal?.row?.customerName}` : "Encaisser une consigne"} submitLabel={refund ? "Rembourser" : "Encaisser"} initial={{ qty: modal?.row?.qty ?? "", productId: priced.length === 1 ? priced[0].id : "" }}
+      fields={[...(refund ? [] : [{ name: "customerId", label: "Client", type: "select" as const, required: true, options: customers.map((c) => ({ value: c.id, label: c.name })) }, { name: "productId", label: "Emballage", type: "select" as const, required: true, options: priced.map((p) => ({ value: p.id, label: `${p.name} (${fmtMoney(p.depositAmount)})` })) }]),
+        { name: "qty", label: "Quantité", type: "number", required: true, min: 0.001 }, { name: "accountId", label: "Compte", type: "select", required: true, options: (accounts.data ?? []).filter((a) => a.active).map((a) => ({ value: a.id, label: `${a.name} (${a.currency})` })) }, { name: "date", label: "Date (défaut : aujourd'hui)", type: "date" }]}
+      onSubmit={async (v, idempotencyKey) => { await api("/packaging/deposits", { body: { ...v, ...(refund ? { customerId: modal!.row!.customerId, productId: modal!.row!.productId } : {}), direction: modal!.direction, idempotencyKey } }); toast(refund ? "Consigne remboursée" : "Consigne encaissée"); reload(); }} />
+    <ConfirmDialog open={!!cancel} onClose={() => setCancel(null)} danger title={`Annuler la consigne ${cancel?.reference ?? ""}`} reasonLabel="Motif de l'annulation" message="Le compte et la comptabilité reviennent à leur état précédent. L'opération reste visible." onConfirm={async (reason) => { await api(`/packaging/deposits/${cancel!.id}/cancel`, { body: { reason } }); toast("Consigne annulée"); reload(); }} />
+  </Card>;
 }
