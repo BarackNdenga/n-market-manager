@@ -1,0 +1,41 @@
+# Sauvegarde automatique de la base, chaque nuit à 2 h 30 (heure de Kinshasa), dans /docker/n-market-manager/backups.
+# Projet Docker séparé (« nmarket-sauvegarde ») : l'installer ou l'arrêter ne touche pas à l'application.
+# Aucune sauvegarde n'est supprimée automatiquement : surveiller la taille du dossier.
+services:
+  sauvegarde:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file: /docker/n-market-manager/.env
+    environment: { TZ: "WAT-1" }
+    networks: [backend]
+    volumes: ["/docker/n-market-manager/backups:/backups"]
+    mem_limit: 256m
+    logging: { driver: json-file, options: { max-size: "1m", max-file: "2" } }
+    healthcheck:
+      # En erreur si aucune sauvegarde de nuit n'a moins de 26 heures.
+      test: ["CMD-SHELL", "find /backups -maxdepth 1 -name 'nmarket-nuit-*.dump' -mmin -1560 | grep -q ."]
+      interval: 5m
+      start_period: 2m
+    entrypoint: ["sh", "-uc"]
+    command:
+      - |
+        umask 077; trap 'exit 0' TERM INT
+        export PGHOST=db PGUSER="$${POSTGRES_USER:-nmarket}" PGPASSWORD="$$POSTGRES_PASSWORD" PGDATABASE="$${POSTGRES_DB:-nmarket}"
+        nuits() { find /backups -maxdepth 1 -name 'nmarket-nuit-*.dump' | sort -r; }
+        sauver() {
+          fichier="/backups/nmarket-nuit-$$(date +%Y%m%d-%H%M%S).dump"
+          if pg_dump -Fc --no-owner -f /tmp/nuit.dump && pg_restore -f /dev/null /tmp/nuit.dump \
+            && cp /tmp/nuit.dump /backups/nuit-en-cours.partiel && mv /backups/nuit-en-cours.partiel "$$fichier"; then
+            echo "$$(date '+%F %T') SAUVEGARDE OK $$fichier ($$(wc -c < "$$fichier") octets) ; $$(nuits | wc -l) sauvegardes de nuit, dossier $$(du -sh /backups | cut -f1)"
+          else echo "$$(date '+%F %T') ECHEC de la sauvegarde, nouvel essai dans 10 minutes"; return 1; fi
+        }
+        echo "Sauvegarde automatique demarree"
+        while :; do
+          maintenant=$$(date +%s); prevue=$$((maintenant - maintenant % 86400 + 5400)) # 1 h 30 UTC
+          [ "$$maintenant" -ge "$$prevue" ] || prevue=$$((prevue - 86400))
+          derniere=$$(nuits | head -n 1); faite=0; [ -z "$$derniere" ] || faite=$$(stat -c %Y "$$derniere")
+          pause=60; [ "$$faite" -ge "$$prevue" ] || sauver || pause=600
+          sleep "$$pause" & wait $$!
+        done
+networks:
+  backend: { external: true, name: n-market-manager_backend }

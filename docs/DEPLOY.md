@@ -75,6 +75,8 @@ scripts/restore.sh --essai backups/<fichier>.dump   # restaure dans une base tem
 
 Le script garde les 14 dernières sauvegardes (`BACKUP_KEEP` pour changer). Copiez ensuite le fichier, chiffré, hors du VPS. Pour une sauvegarde chaque nuit, ajoutez avec `crontab -e` : `30 2 * * * cd /chemin/n-market-manager && scripts/backup.sh >> backups/journal.log 2>&1`.
 
+Sur le serveur Hostinger actuel, la sauvegarde de nuit est un projet Docker séparé, `nmarket-sauvegarde` (`deploy/sauvegarde.yml`). Il crée `backups/nmarket-nuit-AAAAMMJJ-HHMMSS.dump` à 2 h 30, heure de Kinshasa, relit le fichier, réessaie toutes les 10 minutes en cas d'échec et passe à l'état « unhealthy » si la dernière sauvegarde a plus de 26 heures. Il ne supprime aucune ancienne sauvegarde. N'ajoutez pas la tâche `crontab` en plus : `scripts/backup.sh` ne garde que 14 fichiers `nmarket-*.dump`, y compris ceux de nuit.
+
 ### Mettre à jour sans GitHub
 
 C'est la méthode pour le serveur actuel (projet Hostinger Docker dans `/docker/n-market-manager`). `bash deploy/build.sh` fabrique un seul fichier, `deploy/dist/n-market-installer.sh`. Depuis votre ordinateur :
